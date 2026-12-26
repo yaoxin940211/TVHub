@@ -30,7 +30,10 @@ import {
 } from './client'
 const Admin = defineAsyncComponent(() => import('./Admin.vue'))
 const Vod = defineAsyncComponent(() => import('./Vod.vue'))
-const isVod = /^\/vod\/?$/.test(location.pathname)
+const params = new URLSearchParams(location.search)
+const isVod =
+  /^\/vod\/?$/.test(location.pathname) ||
+  (['/', '/index.html'].includes(location.pathname) && !params.has('view'))
 const gotoVod = () => {
   location.href = '/vod'
 }
@@ -71,12 +74,8 @@ const shown = computed(() => {
 })
 const nav = ['电视直播', '我的收藏', '最近观看']
 function changeView(i: number) {
-  if (isVod) {
-    location.href = i ? '/vod?view=' + i : '/'
-    return
-  }
-  if (isAdmin) {
-    location.href = '/?view=' + i
+  if (isVod || isAdmin) {
+    location.href = (isVod && i ? '/vod' : '/') + '?view=' + i
     return
   }
   view.value = i
@@ -174,7 +173,8 @@ function updateClock() {
   tick = window.setTimeout(updateClock, 10000 - (now.value % 10000))
 }
 onMounted(() => {
-  if (!isAdmin) view.value = Number(new URLSearchParams(location.search).get('view')) || 0
+  if (!isAdmin) view.value = Number(params.get('view')) || 0
+  if (!isVod && !isAdmin) document.title = 'TVHub · 电视直播'
   updateClock()
   document.addEventListener('visibilitychange', updateClock)
   if (isVod) return
@@ -199,11 +199,11 @@ onUnmounted(() => {
     <div class="bar">
       <a class="brand" href="/"><img src="/tv.svg" alt="" />TV<span>Hub</span></a>
       <nav>
-        <button :class="{ current: !isVod && !isAdmin && view === 0 }" @click="changeView(0)">
-          <TvMinimalPlay :size="18" />电视直播
-        </button>
         <button :class="{ current: isVod && !view }" @click="gotoVod">
           <Clapperboard :size="18" />影视点播
+        </button>
+        <button :class="{ current: !isVod && !isAdmin && view === 0 }" @click="changeView(0)">
+          <TvMinimalPlay :size="18" />电视直播
         </button>
         <button
           v-for="(label, i) in nav.slice(1)"
