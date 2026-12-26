@@ -22,8 +22,9 @@ import { ArrowLeft, Heart, SkipForward, RotateCcw, Layers, LayoutGrid, LoaderCir
 import { type Detail, type Part, type Source, request, historyList, save, position } from './vod-client'
 import { saveRemote, viewer, syncWarning } from './vod-client'
 import Downloads from './Downloads.vue'
-import VodScreen from './VodScreen.vue'
+import PlayerScreen from './PlayerScreen.vue'
 const props = defineProps<{ id: string; back: string; liked: boolean }>()
+const screen = ref<InstanceType<typeof PlayerScreen>>()
 defineEmits<{ like: [] }>()
 const film = ref<Detail>(),
   line = ref<Source>(),
@@ -204,6 +205,17 @@ async function preloadNext(v: HTMLVideoElement) {
     }
   }
 }
+function chooseEpisode(key: string) {
+  const episode = line.value?.episodes.find((e) => e.key === key)
+  if (episode && line.value) {
+    screen.value?.focus()
+    void start(line.value, episode)
+  }
+}
+function chooseNext() {
+  screen.value?.focus()
+  playNext()
+}
 function playNext() {
   if (!line.value || !nextPart.value) return
   const chosen = nextRoute
@@ -212,15 +224,6 @@ function playNext() {
   else void start(line.value, nextPart.value)
 }
 
-function chooseSpeed(rate: number) {
-  speed.value = rate
-  tune?.(rate)
-  const v = video.value
-  if (v) {
-    v.defaultPlaybackRate = rate
-    v.playbackRate = rate
-  }
-}
 function remember(finished = false) {
   const v = video.value
   if (
@@ -315,7 +318,7 @@ async function start(
   await nextTick()
   const v = video.value
   if (!v || token !== seq) return
-  v.volume = volume
+  if (v.volume !== volume) v.volume = volume
   v.muted = muted
   v.defaultPlaybackRate = speed.value
   v.onratechange = () => {
@@ -569,7 +572,7 @@ onBeforeUnmount(() => {
     <div class="row top">
       <a :href="back"><ArrowLeft :size="17" />返回片库</a>
       <div v-if="film" class="row">
-        <Downloads v-if="line && part" :line="line" :part="part" :film="film" />
+        <Downloads v-if="line && part" :line="line" :part="part" :film="film" @local-play="video?.pause()" />
         <button @click="$emit('like')" :class="{ teal: liked }">
           <Heart :size="18" :fill="liked ? 'currentColor' : 'none'" />{{ liked ? '已收藏' : '收藏影片' }}
         </button>
@@ -580,20 +583,31 @@ onBeforeUnmount(() => {
     <template v-else-if="line && part">
       <div class="theater">
         <section class="left">
-          <VodScreen :video="video" :path="part.local || part.path" :speed="speed" @speed="chooseSpeed">
+          <PlayerScreen
+            ref="screen"
+            :video="video"
+            :path="part.local || part.path"
+            :title="film.name + ' · ' + part.label"
+            :busy="!!(message || error)"
+            :can-next="!!nextPart"
+            :items="line.episodes.length > 1 ? line.episodes : undefined"
+            :selected="part.key"
+            @choose="chooseEpisode"
+            @step="playNext"
+          >
             <video :key="line.id + part.path + seq" ref="video" playsinline preload="auto"></video>
-            <div v-if="message || error" class="connecting">
+            <div v-if="message || error" class="connecting" role="status">
               <LoaderCircle v-if="message" class="spin" />{{ error || message }}
               <button v-if="error" @click="start(line, part, pendingTime)">
                 <RotateCcw :size="16" />重试
               </button>
             </div>
-          </VodScreen>
+          </PlayerScreen>
           <div class="row info">
             <h1>
               {{ film.name }} <span>{{ part.label }}</span>
             </h1>
-            <button v-if="nextPart" @click="playNext()"><SkipForward :size="18" />下一集</button>
+            <button v-if="nextPart" @click="chooseNext"><SkipForward :size="18" />下一集</button>
           </div>
           <div class="row under">
             <div>
@@ -670,7 +684,8 @@ onBeforeUnmount(() => {
               v-for="e in line.episodes"
               :key="e.key"
               :class="{ chosen: e.key === part.key }"
-              @click="start(line, e)"
+              :aria-current="e.key === part.key"
+              @click="chooseEpisode(e.key)"
             >
               {{ e.label }}
             </button>
@@ -721,12 +736,6 @@ onBeforeUnmount(() => {
 }
 .left {
   min-width: 0;
-}
-video {
-  width: 100%;
-  height: 100%;
-  display: block;
-  background: black;
 }
 .info {
   margin: 18px 0 7px;

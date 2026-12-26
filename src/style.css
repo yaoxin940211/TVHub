@@ -316,6 +316,10 @@ article strong,
   font-size: 12.5px;
   color: #8e99a9;
 }
+.station:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .station.selected {
   background: #16352f;
   border-color: #21554a;
@@ -358,10 +362,17 @@ article strong,
 .screen {
   position: relative;
   grid-column: 1/-1;
+  width: 100%;
   aspect-ratio: 16/9;
   overflow: hidden;
   background: #050608;
   border-radius: 16px;
+}
+@media (min-width: 851px) {
+  .screen:not(.expanded) {
+    max-height: max(270px, 100vh - 152px);
+    max-height: max(270px, 100dvh - 152px);
+  }
 }
 .screen.expanded {
   position: fixed;
@@ -376,43 +387,18 @@ article strong,
 body:has(.screen.expanded) {
   overflow: hidden;
 }
-@media (orientation: portrait) {
-  .screen.expanded > .stage {
-    width: 100vh;
-    width: 100dvh;
-    height: 100vw;
-    height: 100dvw;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%) rotate(90deg);
-  }
+.screen.rotated > .stage {
+  width: 100vh;
+  width: 100dvh;
+  height: 100vw;
+  height: 100dvw;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) rotate(90deg);
 }
-.canvas,
 .connecting {
   position: absolute;
   inset: 0;
-}
-.onair {
-  pointer-events: none;
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  font-size: 13px;
-  background: #090e16b8;
-  border-radius: 7px;
-  padding: 5px 11px;
-  position: absolute;
-  top: 18px;
-  right: 18px;
-  color: white;
-  z-index: 15;
-}
-.onair i {
-  width: 7px;
-  height: 7px;
-  background: var(--accent);
-  border-radius: 50%;
-  box-shadow: 0 0 8px #33e3b269;
 }
 .connecting,
 .empty {
@@ -430,6 +416,18 @@ body:has(.screen.expanded) {
 .connecting {
   background: radial-gradient(ellipse at 50% 50%, #13212a, #080a0e);
   z-index: 18;
+  text-align: center;
+  color: #c0cbd8;
+}
+@container (max-height: 240px) {
+  .connecting {
+    font-size: 13px;
+    gap: 6px;
+    padding: 0 12px;
+  }
+  .connecting > svg:not(.spin) {
+    display: none;
+  }
 }
 .connecting svg {
   color: var(--accent);
@@ -569,6 +567,19 @@ p.sub {
   display: grid;
   place-items: center;
   background: #000a;
+}
+.guide-dialog {
+  width: min(92%, 510px);
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.guide-dialog::backdrop {
+  background: #000a;
+}
+.guide-dialog .dialog {
+  width: 100%;
 }
 .dialog {
   width: min(92%, 510px);
@@ -743,12 +754,6 @@ p.sub {
   }
   article span {
     font-size: 11px;
-  }
-  .onair {
-    top: 9px;
-    right: 9px;
-    font-size: 10px;
-    padding: 3px 6px;
   }
   .watch {
     gap: 12px;
