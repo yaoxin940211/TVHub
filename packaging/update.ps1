@@ -1,4 +1,9 @@
-param([ValidateSet('Check', 'Install', 'Startup')] [string]$Mode = 'Install')
+param(
+    [ValidateSet('Check', 'Install', 'Startup', 'Web')] [string]$Mode = 'Install',
+    [int]$ServerId,
+    [string]$ExpectedTag,
+    [guid]$RequestId
+)
 
 $ErrorActionPreference = 'Stop'
 # Use Windows PowerShell's own modules even when launched from a PowerShell 7 terminal.
@@ -61,7 +66,15 @@ function Assert-ServerStopped($root) {
     }
 }
 
-function Install-PackageFiles($root, $app, $backup) {
+function Start-PortableServer($root) {
+    # Inherit PORT and the original environment. Do not run the startup update a second time.
+    $node = Join-Path $root 'runtime\node.exe'
+    $child = Start-Process -FilePath $node -WorkingDirectory $root -WindowStyle Hidden -PassThru `
+        -ArgumentList '--disable-warning=ExperimentalWarning .\runtime\server.cjs'
+    if ($child.WaitForExit(3000)) { throw '服务启动失败。' }
+}
+
+function Install-PackageFiles($root, $app, $backup, $restart = $false) {
     Assert-ServerStopped $root
     # The documented customization of start.cmd is the default port.
     $start = [IO.File]::ReadAllText((Join-Path $root 'start.cmd'))
@@ -87,7 +100,7 @@ function Install-PackageFiles($root, $app, $backup) {
             Move-Item -LiteralPath $new -Destination $current
             $undo.Push(@($current, $new))
         }
-        [IO.Directory]::Move($backup, (Join-Path (Split-Path $app) 'previous'))
+        if ($restart) { Start-PortableServer $root }
     } catch {
         while ($undo.Count) {
             $pair = $undo.Pop()
@@ -96,12 +109,28 @@ function Install-PackageFiles($root, $app, $backup) {
         [IO.Directory]::Delete($backup)
         throw
     }
+    [IO.Directory]::Move($backup, (Join-Path (Split-Path $app) 'previous'))
 }
 
-function Invoke-PortableUpdate($root, $mode) {
+function Wait-ForServerExit($root, $serverId) {
+    $server = Get-Process -Id $serverId -ErrorAction Stop
+    if ($server.Path -ne (Join-Path $root 'runtime\node.exe')) { throw '服务进程不匹配。' }
+    $null = $server.Handle
+    # Only the requesting server can decide to shut down. Never kill a process by PID.
+    $signal = Join-Path $root "data\.upgrade-$RequestId"
+    [IO.File]::WriteAllText($signal, 'ready')
+    try {
+        if (!$server.WaitForExit(30000)) { throw '等待服务停止超时。' }
+    } finally {
+        [IO.File]::Delete($signal)
+    }
+}
+
+function Invoke-PortableUpdate($root, $mode, $serverId, $expectedTag) {
     $backup = Join-Path $root '.tvhub-rollback'
     $lock = $null
     $work = $null
+    $stopped = $false
     try {
         $lock = [IO.FileStream]::new((Join-Path $root '.tvhub-update.lock'), [IO.FileMode]::OpenOrCreate,
             [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
@@ -109,6 +138,7 @@ function Invoke-PortableUpdate($root, $mode) {
         if (![IO.File]::Exists((Join-Path $root 'runtime\server.cjs'))) { throw '请在 Windows 便携版目录中运行。' }
         $current = Get-InstalledTag $root
         $latest = Get-LatestTag
+        if ($mode -eq 'Web' -and $latest -cne $expectedTag) { throw '最新版本已变化，请重新检查。' }
         Write-Host "TVHub 本机 $current，GitHub 最新稳定版 $latest"
         $version = [version]($current.Substring(1).Split('-')[0])
         $remote = [version]$latest.Substring(1)
@@ -117,14 +147,25 @@ function Invoke-PortableUpdate($root, $mode) {
             return 0
         }
         if ($mode -eq 'Check') { return 0 }
-        Assert-ServerStopped $root
+        if ($mode -ne 'Web') { Assert-ServerStopped $root }
         $work = Join-Path $root ('.tvhub-update-' + [guid]::NewGuid().ToString('N'))
         [IO.Directory]::CreateDirectory($work) | Out-Null
         $app = Get-VerifiedPackage $latest $work
-        Install-PackageFiles $root $app $backup
+        if ($mode -eq 'Web') {
+            Wait-ForServerExit $root $serverId
+            $stopped = $true
+        }
+        Install-PackageFiles $root $app $backup $stopped
+        $stopped = $false
+        if ($mode -eq 'Web') { return 0 }
         Write-Host "已升级到 $latest，保留原有数据和下载。"
         return 0
     } catch {
+        if ($stopped -and !(Test-Path -LiteralPath $backup)) {
+            Assert-ServerStopped $root
+            Start-PortableServer $root
+            return 1
+        }
         Write-Host "升级失败，$($_.Exception.Message)"
         if (!$lock -or (Test-Path -LiteralPath $backup)) { return 2 }
         if ($mode -eq 'Startup') { Write-Host '继续启动本地版本。' }
@@ -139,5 +180,5 @@ function Invoke-PortableUpdate($root, $mode) {
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    exit (Invoke-PortableUpdate $PSScriptRoot $Mode)
+    exit (Invoke-PortableUpdate $PSScriptRoot $Mode $ServerId $ExpectedTag)
 }

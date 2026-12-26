@@ -92,6 +92,55 @@ const updates = ref<UpdateStatus>()
 const checking = ref(false)
 const checkError = ref('')
 const showResult = ref(false)
+const local = ref(false)
+const upgradeTarget = ref('')
+const upgradeMessage = ref('')
+const upgradeDone = ref(false)
+let upgradeTimer = 0
+async function upgrade() {
+  const target = updates.value?.latest
+  if (!target || upgradeTarget.value || checking.value) return
+  if (
+    !confirm(
+      `确认升级到 ${target}？请先备份数据。安装包校验通过后将自动停止并重启服务，播放和下载会中断，管理员需要重新登录。`,
+    )
+  ) return
+  upgradeTarget.value = target
+  upgradeMessage.value = '正在启动升级工具…'
+  try {
+    await api('upgrade', { version: target })
+    upgradeMessage.value = '正在下载并校验安装包，当前服务仍可使用。'
+    const deadline = Date.now() + 20 * 60 * 1000
+    const poll = async () => {
+      try {
+        const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) })
+        const data = await response.json()
+        if (data.service === 'TVHub' && data.version && !data.upgrading) {
+          upgradeMessage.value = data.version === target
+            ? `升级成功，${target} 已在后台运行。请重新登录。`
+            : `升级未完成，当前仍运行 ${data.version}。请检查网络、磁盘空间和文件占用后重试。`
+          upgradeDone.value = true
+          return
+        }
+      } catch {
+        upgradeMessage.value = '正在等待服务重新连接…'
+      }
+      if (Date.now() >= deadline) {
+        upgradeDone.value = true
+        upgradeMessage.value = '等待超时，请在服务电脑上检查 TVHub 是否已启动。'
+        return
+      }
+      upgradeTimer = window.setTimeout(poll, 2000)
+    }
+    upgradeTimer = window.setTimeout(poll, 1500)
+  } catch (e: any) {
+    upgradeTarget.value = ''
+    checkError.value = e.message
+  }
+}
+function reload() {
+  location.reload()
+}
 async function checkUpdates() {
   if (checking.value) return
   checking.value = true
@@ -170,6 +219,7 @@ async function load() {
   try {
     const data = await api()
     logged.value = true
+    local.value = data.local
     if (!checking.value) updates.value = data.updates
     sources.value = data.sources
     guides.value = data.guides || []
@@ -239,17 +289,25 @@ onMounted(() => {
   document.title = 'TVHub · 管理后台'
   void load()
   timer = window.setInterval(() => {
-    if (logged.value && !document.hidden && view.value !== '运行状态') {
+    if (!upgradeTarget.value && logged.value && !document.hidden && view.value !== '运行状态') {
       void load()
       if (state.value.updating.length) void refresh()
     }
   }, 5000)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  clearInterval(timer)
+  clearTimeout(upgradeTimer)
+})
 </script>
 <template>
   <main class="admin" v-if="!loading">
-    <form v-if="!logged" class="panel login" @submit.prevent="run('login')">
+    <section v-if="upgradeTarget" class="panel login" role="status">
+      <h2><RefreshCw v-if="!upgradeDone" class="teal spin" :size="20" />升级到 {{ upgradeTarget }}</h2>
+      <p>{{ upgradeMessage }}</p>
+      <button v-if="upgradeDone" class="primary" @click="reload">重新打开管理后台</button>
+    </section>
+    <form v-else-if="!logged" class="panel login" @submit.prevent="run('login')">
       <ShieldCheck :size="34" class="teal" />
       <h1>管理员登录</h1>
       <label>账号<input required v-model="username" autocomplete="username" /></label>
@@ -281,7 +339,10 @@ onUnmounted(() => clearInterval(timer))
             {{ checkError || '检查更新失败，请稍后重试。' }}
           </p>
           <p v-else-if="!updates.available">当前已是最新版本</p>
-          <p v-if="updates.available && updates.portable" class="sub">
+          <p v-if="updates.available && updates.portable && local" class="sub">
+            校验通过后将自动重启服务，播放和下载会中断。
+          </p>
+          <p v-else-if="updates.available && updates.portable" class="sub">
             {{ updates.automatic
               ? '停止服务后，运行 start.cmd 即可自动升级。'
               : '自动升级已关闭。在服务电脑上停止服务后，运行 update.cmd 手动升级。' }}
@@ -292,6 +353,12 @@ onUnmounted(() => clearInterval(timer))
           </span>
         </div>
         <div class="actions">
+          <button
+            v-if="updates.available && updates.portable && local"
+            class="primary"
+            :disabled="checking || updates.failed"
+            @click="upgrade"
+          ><ArrowUpCircle :size="16" />一键升级</button>
           <a href="https://github.com/yaoxin940211/TVHub/releases/latest" target="_blank" rel="noopener">
             查看更新日志<ExternalLink :size="14" />
           </a>
