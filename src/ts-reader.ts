@@ -30,7 +30,7 @@ async function indexFor(url: string, get: FetchMedia): Promise<Index | undefined
       url = list
       continue
     }
-    if (list.format !== 'mpegts') return
+    if ('video' in list || list.format !== 'mpegts' || list.pieces.some((piece) => piece.length)) return
     const durations = Array.from(text.matchAll(/^#EXTINF:([\d.]+)/gm), (m) => Number(m[1]))
     if (durations.length !== list.pieces.length || durations.some((t) => !(t > 0 && t <= 60))) return
     const bytesPerSec = Math.min(5000000, Math.max(1050000, (rate * 3) / 8))

@@ -1,0 +1,19 @@
+services:
+  tvhub:
+    build: .
+    init: true
+    ports:
+      - "${TVHUB_BIND_IP:-127.0.0.1}:${TVHUB_PORT:-3100}:${TVHUB_PORT:-3100}"
+    environment:
+      PORT: "${TVHUB_PORT:-3100}"
+      TVHUB_PUBLIC_HOST: "${TVHUB_BIND_IP:-127.0.0.1}"
+      TVHUB_OFFLINE: "${TVHUB_OFFLINE:-0}"
+      TVHUB_AUTO_UPDATE: "${TVHUB_AUTO_UPDATE:-1}"
+    volumes:
+      - tvhub_data:/opt/tvhub/data
+      - tvhub_downloads:/opt/tvhub/downloads
+    restart: unless-stopped
+
+volumes:
+  tvhub_data:
+  tvhub_downloads:

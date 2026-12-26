@@ -1,6 +1,6 @@
 import express, { type Express } from 'express'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { basename, dirname, join, resolve, delimiter } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -21,7 +21,7 @@ import { refreshRecord } from './vod.ts'
 import { logEvent } from './runtime.ts'
 import type { VideoCache } from './video-cache.ts'
 
-type State = 'queued' | 'downloading' | 'merging' | 'paused' | 'failed' | 'done' | 'waiting'
+import type { State, Config, Queue } from './shared/downloads.ts'
 type Job = DownloadInfo &
   Progress & {
     id: string
@@ -38,7 +38,6 @@ type Job = DownloadInfo &
     size?: number
     verified?: Verification
   }
-type Config = typeof defaults & { root: string; folder: string }
 function resolveRoots(dir: string) {
   const extras = (process.env.TVHUB_DOWNLOAD_DIRS || '')
     .split(delimiter)
@@ -318,7 +317,7 @@ export function installDownloads(
     speed: [...jobs.values()].reduce((n, j) => n + j.speed, 0),
     ...bandwidth.status(),
   })
-  function list() {
+  function list(): Queue {
     return {
       directory: join(config.root, config.folder),
       roots,
@@ -517,5 +516,25 @@ export function installDownloads(
     )
     return job ? '/api/downloads/' + job.id + '/play' : undefined
   }
-  return Object.assign(store, { summary, localFile })
+  // Resolve a completed episode internally. Never expose the queue, job ID or disk path over LAN.
+  function completedFile(item: MediaItem) {
+    for (const job of jobs.values()) {
+      if (job.state !== 'done' || removing.has(job.id) || job.film !== item.film || !roots.includes(job.root))
+        continue
+      try {
+        if (job.fingerprint !== item.fingerprint) {
+          // A signed URL may have refreshed since the download. Require the same provider, group and edition.
+          if (job.source !== item.source || job.code !== item.code || job.episode !== item.episode) continue
+          resolveDownload(new Map([[item.path, item]]), job)
+        }
+        const file = location(job)
+        const actual = realpathSync(file)
+        if (actual !== within(realpathSync(job.root), job.file) || !lstatSync(file).isFile()) continue
+        return actual
+      } catch {
+        continue
+      }
+    }
+  }
+  return Object.assign(store, { summary, localFile, completedFile })
 }

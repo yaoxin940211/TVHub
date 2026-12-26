@@ -10,9 +10,10 @@ import { copyFile, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { join, dirname } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { checkUrl, remotePool, readBytes } from './network.ts'
+import { remotePool, readBytes } from './network.ts'
+import { planHls, type Plan, type Piece } from './download-hls.ts'
+export { parseDownloadList } from './download-hls.ts'
 
-type Piece = { url: string; start?: number; length?: number }
 export type TransferOptions = {
   id: string
   cache?: VideoCache
@@ -20,7 +21,6 @@ export type TransferOptions = {
   planned?: (seconds: number, size?: number) => void
   verified?: (v: Verification) => void
 }
-type Plan = { pieces: Piece[]; format: 'mpegts' | 'mov' | 'mp4'; size?: number; validator?: string }
 export type Progress = { done: number; total: number; bytes: number; merging: boolean }
 const requested = Number(process.env.TVHUB_DOWNLOAD_THREADS)
 const threads = Number.isInteger(requested) && requested >= 1 && requested <= 32 ? requested : 24
@@ -29,49 +29,6 @@ const fetchPiece = remotePool(2 * threads)
 export type FetchMedia = typeof fetchPiece
 const chunkSize = 4 * 1024 * 1024
 const maxSize = 64 * 1024 ** 3
-const maxPieces = 50000
-
-// Only finished, clear VOD playlists. Never pass a remote playlist or URL to FFmpeg.
-export function parseDownloadList(body: string, base: string): Plan | string {
-  const lines = body
-    .trim()
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-  if (lines[0] !== '#EXTM3U') throw Error('无效的 HLS 清单')
-  for (const line of lines) {
-    if (/^#EXT-X-(?:SESSION-)?KEY\b/.test(line) && line !== '#EXT-X-KEY:METHOD=NONE')
-      throw Error('不支持加密或受保护的视频')
-    if (/^#EXT-X-(?:BYTERANGE|GAP|I-FRAMES-ONLY)\b/.test(line)) throw Error('暂不支持此分片格式')
-  }
-  const variants = lines.flatMap((s, i) =>
-    s.startsWith('#EXT-X-STREAM-INF:')
-      ? [{ rate: Number(s.match(/\bBANDWIDTH=(\d+)/)?.[1] || 0), url: lines[i + 1] }]
-      : [],
-  )
-  if (variants.length) {
-    if (lines.some((s) => s.startsWith('#EXT-X-MEDIA:') && s.includes('TYPE=AUDIO') && s.includes('URI=')))
-      throw Error('暂不支持独立音轨，请换源')
-    const best = variants.sort((a, b) => b.rate - a.rate)[0]
-    if (!best.url || best.url.startsWith('#')) throw Error('缺少子清单')
-    return checkUrl(best.url, base)
-  }
-  if (!lines.includes('#EXT-X-ENDLIST')) throw Error('仅支持已结束的点播视频')
-  const pieces: Piece[] = []
-  let format: Plan['format'] = 'mpegts'
-  for (const line of lines) {
-    if (line.startsWith('#EXT-X-MAP:')) {
-      const url = line.match(/\bURI="([^"]+)"/)?.[1]
-      if (!url || pieces.length || line.includes('BYTERANGE=')) throw Error('不支持此初始化分片')
-      format = 'mov'
-      pieces.push({ url: checkUrl(url, base) })
-    } else if (!line.startsWith('#')) pieces.push({ url: checkUrl(line, base) })
-  }
-  const count = lines.filter((l) => l.startsWith('#EXTINF:')).length
-  if (!count || count + Number(format === 'mov') !== pieces.length || pieces.length > maxPieces)
-    throw Error('分片清单不完整或过长')
-  return { pieces, format }
-}
 
 async function retry<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
@@ -165,23 +122,30 @@ async function planFor(
       })),
     }
   }
-  for (let i = 0; i < 4; i++) {
-    const [body, base] = await retry(signal, async () => {
-      const r = await get(url, AbortSignal.any([signal, AbortSignal.timeout(25000)]))
-      return [(await readBytes(r, 8 * 1024 * 1024)).toString(), r.url || url]
-    })
-    const list = parseDownloadList(body, base)
-    if (typeof list !== 'string') {
-      const duration = [...body.matchAll(/^#EXTINF:([0-9.]+)/gm)].reduce((n, m) => n + Number(m[1]), 0)
-      if (Number.isFinite(duration) && duration > 0) options?.planned?.(duration)
-      return list
-    }
-    url = list
-  }
-  throw Error('播放清单嵌套过多')
+  return planHls(
+    url,
+    (input) =>
+      retry(signal, async () => {
+        const r = await get(input, AbortSignal.any([signal, AbortSignal.timeout(25000)]))
+        return { body: (await readBytes(r, 8 * 1024 * 1024)).toString(), base: r.url || input }
+      }),
+    options?.planned,
+  )
 }
 
 async function mergeHls(plan: Plan, files: string[], output: string, signal: AbortSignal) {
+  // The primary input stays on stdin. An optional audio track is assembled from checked
+  // fragments in this job's private directory. No manifest or remote URL goes to FFmpeg.
+  const extra: string[] = []
+  if (plan.audio) {
+    const sound = join(dirname(output), 'track.audio')
+    const pieces = files.slice(plan.audio.first)
+    signal.throwIfAborted()
+    await pipeline(ordered(pieces), createWriteStream(sound), { signal })
+    files = files.slice(0, plan.audio.first)
+    extra.push('-protocol_whitelist', 'file', '-f', plan.audio.format, '-i', sound)
+  }
+  signal.throwIfAborted()
   const child = spawn(
     ffmpeg,
     [
@@ -196,10 +160,11 @@ async function mergeHls(plan: Plan, files: string[], output: string, signal: Abo
       plan.format,
       '-i',
       'pipe:0',
+      ...extra,
       '-map',
       '0:v:0',
       '-map',
-      '0:a?',
+      plan.audio ? '1:a:0' : '0:a?',
       '-c',
       'copy',
       '-movflags',
@@ -232,7 +197,9 @@ async function* ordered(files: string[]) {
 async function pieceFiles(plan: Plan, work: string) {
   const fingerprint = createHash('sha256').update(JSON.stringify(plan)).digest('hex')
   const previous = join(work, fingerprint)
-  const hls = plan.format !== 'mp4'
+  // Byte ranges and paired playlists can share a URL while identifying different bytes.
+  // Only resume them under an exact plan fingerprint.
+  const hls = plan.format !== 'mp4' && !plan.audio && !plan.pieces.some((piece) => piece.length)
   const dir = hls ? join(work, 'hls') : previous
   await mkdir(dir, { recursive: true })
   const existing = new Set(await readdir(dir))
@@ -280,14 +247,22 @@ async function fetchToFile(
   const tmp = file + '.part'
   try {
     const r = await get(piece.url, request, range)
-    if (
-      range &&
-      (r.status !== 206 ||
-        r.headers.get('content-range') !== range.replace('=', ' ') + '/' + plan.size ||
-        (r.headers.get('etag') || r.headers.get('last-modified') || '') !== plan.validator)
-    ) {
-      await r.body?.cancel()
-      throw Error('MP4 文件已变化或分段返回异常')
+    if (range) {
+      const actual = r.headers.get('content-range') || ''
+      const total = Number(actual.split('/')[1])
+      const mp4 = plan.format === 'mp4'
+      const validator = r.headers.get('etag') || r.headers.get('last-modified') || ''
+      if (
+        r.status !== 206 ||
+        !Number.isSafeInteger(total) ||
+        total < piece.start! + piece.length! ||
+        actual !== range.replace('=', ' ') + '/' + total ||
+        r.headers.has('content-encoding') ||
+        (mp4 && (total !== plan.size || validator !== plan.validator))
+      ) {
+        await r.body?.cancel()
+        throw Error(mp4 ? 'MP4 文件已变化或分段返回异常' : 'HLS 字节范围分片格式异常')
+      }
     }
     if (
       stream &&
@@ -360,6 +335,8 @@ export async function downloadMedia(
   if (plan.size) options?.planned?.(0, plan.size)
   const init = plan.format === 'mov' ? plan.pieces[0].url : ''
   const entries = await pieceFiles(plan, work)
+  const cache =
+    plan.audio || (plan.format !== 'mp4' && plan.pieces.some((p) => p.length)) ? undefined : options?.cache
   // After a bad merge or a corrupt file, a user-initiated retry must be
   // able to replace the suspect bytes. Keep the originals until a fresh
   // piece is complete and retain progress if this recovery is paused.
@@ -374,6 +351,7 @@ export async function downloadMedia(
   const files = entries.map((entry) => entry.path)
   let done = 0,
     bytes = 0,
+    audioBytes = 0,
     received = 0,
     pending = 0,
     next = 0
@@ -393,8 +371,8 @@ export async function downloadMedia(
       let size = previous && previous.mtimeMs > cutoff ? previous.size : 0
       if (!size || (piece.length && piece.length !== size)) {
         const saved =
-          !cutoff && options?.cache && (piece.length || plan.format !== 'mp4')
-            ? await options.cache.cached(
+          !cutoff && cache && (piece.length || plan.format !== 'mp4')
+            ? await cache.cached(
                 piece.url,
                 url,
                 init,
@@ -434,8 +412,9 @@ export async function downloadMedia(
           )
       }
       if (options && (piece.length || plan.format !== 'mp4'))
-        options.cache?.publish(options.id, piece.url, path, piece.start || 0, size, plan.size)
+        cache?.publish(options.id, piece.url, path, piece.start || 0, size, plan.size)
       bytes += size
+      if (plan.audio && i >= plan.audio.first) audioBytes += size
       if (options && (Date.now() - checkedSpace > 4000 || bytes - checkedBytes > 64 * 1024 * 1024)) {
         checkedSpace = Date.now()
         checkedBytes = bytes
@@ -457,7 +436,7 @@ export async function downloadMedia(
   clearInterval(timer)
   if (active.aborted) progress()
   active.throwIfAborted()
-  if (options) await requireSpace(work, bytes)
+  if (options) await requireSpace(work, bytes + audioBytes)
   report({ done, total, bytes, merging: true }, received)
   const tmp = join(work, 'result.mp4')
   let size: number
@@ -474,6 +453,7 @@ export async function downloadMedia(
     if (!size || (plan.size && plan.size !== size)) throw Error('输出文件为空或大小不符')
     if (options?.verify) {
       const verification = await verifyVideo(tmp, seconds, signal)
+      if (plan.audio && !verification.audio) throw Error('成片校验失败，缺少独立音轨')
       options.verified?.(verification)
     }
     signal.throwIfAborted()

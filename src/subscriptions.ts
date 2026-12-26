@@ -30,7 +30,7 @@ export function subscriptions(text: unknown, defaultKind: 'list' | 'vod' = 'list
     const kind = args.length > 1 ? names[args[0].toLowerCase()] : defaultKind
     if (args.length > 2 || !kind || typeof kind !== 'string')
       throw Error('第 ' + (index + 1) + ' 行类型或格式错误')
-    let address = ''
+    let address: string
     try {
       const rawUrl = line.slice(start)
       if (/\s/.test(rawUrl)) throw Error()

@@ -1,8 +1,18 @@
+import { openLibrary, resolveStream } from '../src/library.ts'
+import { installAuth } from '../src/auth.ts'
+import { installViewers } from '../src/viewers.ts'
+import { installEmby } from '../src/emby.ts'
+import { installIptv, liveUrls } from '../src/iptv.ts'
+import { installMedia } from '../src/media.ts'
+import { resolveVod, installVod } from '../src/vod-api.ts'
+import { installPlayback } from '../src/playback-api.ts'
+import { VideoCache } from '../src/video-cache.ts'
+import { runtimeSnapshot, history } from '../src/runtime.ts'
 import { rm } from 'node:fs/promises'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'
-import { once } from 'node:events'
+import { listenOnLoopback } from './helpers/listen.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import express from 'express'
@@ -20,16 +30,7 @@ test('局域网订阅和跨客户端播放', async (t) => {
   const cwd = process.cwd()
   const tmp = mkdtempSync(join(tmpdir(), 'tvhub-client-'))
   process.chdir(tmp)
-  const { db, resolveStream } = await import('../src/library.ts')
-  const { installAuth } = await import('../src/auth.ts')
-  const { installViewers } = await import('../src/viewers.ts')
-  const { installEmby } = await import('../src/emby.ts')
-  const { installIptv, liveUrls } = await import('../src/iptv.ts')
-  const { installMedia } = await import('../src/media.ts')
-  const { resolveVod, installVod } = await import('../src/vod-api.ts')
-  const { installPlayback } = await import('../src/playback-api.ts')
-  const { VideoCache } = await import('../src/video-cache.ts')
-  const { runtimeSnapshot, history } = await import('../src/runtime.ts')
+  const db = openLibrary()
   const cache = new VideoCache()
   await cache.ready
   const app = express()
@@ -52,14 +53,13 @@ test('局域网订阅和跨客户端播放', async (t) => {
       return Object.defineProperty(new Response(body), 'url', { value: url })
     }),
   )
-  const server = app.listen(0, '127.0.0.1')
+  const server = await listenOnLoopback(app)
   t.after(async () => {
     server.close()
     db.close()
     process.chdir(cwd)
     await rm(tmp, { force: true, recursive: true, maxRetries: 8, retryDelay: 125 })
   })
-  await once(server, 'listening')
   const addr = server.address()
   assert(addr && typeof addr !== 'string')
   const base = 'http://127.0.0.1:' + addr.port

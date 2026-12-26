@@ -8,14 +8,23 @@
     "node": ">=22.16"
   },
   "scripts": {
+    "dev": "node packaging/ffmpeg.mjs && tsx scripts/dev.ts",
+    "doctor": "node scripts/doctor.mjs",
+    "typecheck": "vue-tsc --noEmit",
+    "lint": "eslint src test scripts packaging vite.config.ts playwright.config.ts eslint.config.mjs",
+    "format": "prettier --write src test scripts packaging vite.config.ts playwright.config.ts eslint.config.mjs",
+    "test:fast": "node scripts/test-fast.mjs",
+    "test:ui": "node packaging/ffmpeg.mjs && playwright test",
+    "check": "npm run typecheck && npm run lint && npm run test:fast",
     "start": "npm run build && npm run serve --",
     "setup:ffmpeg": "node packaging/ffmpeg.mjs",
     "test": "node packaging/ffmpeg.mjs && tsx --test --test-concurrency=4 test/*.test.ts test/*.test.mjs",
     "serve": "node packaging/ffmpeg.mjs && tsx src/server.ts",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "npm run typecheck && vite build",
+    "pack:server": "npm run build && node packaging/server.mjs",
     "pack:win": "npm run build && node packaging/windows.mjs",
     "pack:source": "node packaging/source.mjs",
-    "release": "npm test && npm run pack:win && npm run pack:source"
+    "release": "npm test && npm run pack:win && node packaging/server.mjs && npm run pack:source"
   },
   "dependencies": {
     "@lucide/vue": "^1.96.0",
@@ -28,13 +37,21 @@
     "vue": "^3.5.48"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.64.1",
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
     "@vitejs/plugin-vue": "^6.1.2",
     "esbuild": "^0.28.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-vue": "^10.14.0",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
     "vite": "^8.4.6",
+    "vue-eslint-parser": "^10.5.1",
     "vue-tsc": "^3.4.4"
   }
 }

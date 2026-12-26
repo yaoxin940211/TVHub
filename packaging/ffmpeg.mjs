@@ -32,8 +32,19 @@ function systemTool(name, args) {
 function download(file) {
   console.log(`正在下载 FFmpeg 和 FFprobe ${version}（约 101 MiB）…`)
   systemTool('curl.exe', [
-    '-q', '-fL', '--proto', '=https', '--connect-timeout', '20', '--max-time', '600',
-    '--retry', '3', '--output', file, url,
+    '-q',
+    '-fL',
+    '--proto',
+    '=https',
+    '--connect-timeout',
+    '20',
+    '--max-time',
+    '600',
+    '--retry',
+    '3',
+    '--output',
+    file,
+    url,
   ])
 }
 
@@ -51,7 +62,13 @@ export async function ensureFFmpeg(dir = runtime, fetchArchive = download) {
     await fetchArchive(zip)
     if (!(await matches(zip, archiveHash))) throw Error('FFmpeg 压缩包 SHA-256 校验失败')
     systemTool('tar.exe', [
-      '-xf', zip, '-C', temp, '--strip-components', '2', ...needed.map((name) => build + '/bin/' + name),
+      '-xf',
+      zip,
+      '-C',
+      temp,
+      '--strip-components',
+      '2',
+      ...needed.map((name) => build + '/bin/' + name),
     ])
     // Verify all replacements before touching any installed executable.
     for (const name of needed) {
@@ -60,14 +77,20 @@ export async function ensureFFmpeg(dir = runtime, fetchArchive = download) {
     for (const name of needed) renameSync(join(temp, name), join(dir, name))
     console.log(`FFmpeg 和 FFprobe ${version} 已就绪。`)
   } catch (error) {
-    throw Error(`${error.message}\n请重试，或从 ${url} 解压 bin 中的 ffmpeg.exe 和 ffprobe.exe 到 ${dir}`)
+    throw Error(`${error.message}\n请重试，或从 ${url} 解压 bin 中的 ffmpeg.exe 和 ffprobe.exe 到 ${dir}`, {
+      cause: error,
+    })
   } finally {
     rmSync(temp, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 
-if (process.platform === 'win32' && process.arch === 'x64' &&
-    process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.platform === 'win32' &&
+  process.arch === 'x64' &&
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   await ensureFFmpeg().catch((error) => {
     console.error(error.message)
     process.exitCode = 1

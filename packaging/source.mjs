@@ -25,6 +25,26 @@ try {
   const files = [
     '.gitattributes',
     '.gitignore',
+    '.dockerignore',
+    '.editorconfig',
+    '.prettierrc.json',
+    '.prettierignore',
+    'eslint.config.mjs',
+    'playwright.config.ts',
+    'Dockerfile',
+    'compose.yaml',
+    'docs/spec.md',
+    'docs/platforms.md',
+    '.agents/architecture.md',
+    '.agents/database.md',
+    '.agents/playback.md',
+    '.agents/testing.md',
+    'test/fixtures/guide.xml',
+    'test/fixtures/live.m3u',
+    'test/fixtures/vod.json',
+    'test/fixtures/downloads.json',
+    'test/fixtures/playback.json',
+    'AGENTS.md',
     'README.md',
     'CHANGELOG.md',
     'docs/guide.md',
@@ -41,7 +61,7 @@ try {
   ]
   for (const file of files) cpSync(join(root, file), join(project, file))
   // Never copy the working directory wholesale. Only include development inputs.
-  for (const dir of ['src', 'test', 'public', 'packaging']) {
+  for (const dir of ['src', 'test', 'public', 'packaging', 'scripts']) {
     cpSync(join(root, dir), join(project, dir), {
       recursive: true,
       filter(path) {

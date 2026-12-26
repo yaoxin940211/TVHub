@@ -1,0 +1,13 @@
+dist/
+release/
+runtime/
+data/
+downloads/
+.dev/
+.check/
+test-results/
+playwright-report/
+coverage/
+package-lock.json
+packaging/licenses/
+test/fixtures/

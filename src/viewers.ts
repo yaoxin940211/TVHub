@@ -22,7 +22,7 @@ export type Progress = {
   finished: number
 }
 export function viewers() {
-  return db.prepare('SELECT id,name FROM viewers ORDER BY name').all()
+  return db.prepare('SELECT id,name FROM viewers ORDER BY name').all() as unknown as Viewer[]
 }
 function setAccount(name: string, password: string, id?: string) {
   const salt = randomId(),

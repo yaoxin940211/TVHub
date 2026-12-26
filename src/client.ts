@@ -1,38 +1,8 @@
-import { rank, type Health } from './quality'
+import type { Line, Channel, ChannelList } from './shared/live'
+export type { Line, Channel, Program } from './shared/live'
+import { rank } from './quality'
 import { computed, ref } from 'vue'
-export interface Program {
-  title: string
-  start: number
-  end: number
-}
-export interface Line {
-  id: number
-  name: string
-  category: string
-  source: string
-  program?: Program
-  checked: number
-  codec: string
-  width: number
-  height: number
-  error: string
-  elapsed: number
-  attempts: number
-  failures?: number
-  health?: Health
-  hdr?: boolean
-  isolated?: boolean
-  recheckAt?: number
-  logo?: string
-  successes: number
-}
-export interface Channel {
-  name: string
-  category: string
-  program?: Program
-  lines: Line[]
-}
-export const state = ref<{ rows: Line[]; pending: number; updating: number[]; running: number[] }>({
+export const state = ref<ChannelList>({
   rows: [],
   pending: 0,
   updating: [],

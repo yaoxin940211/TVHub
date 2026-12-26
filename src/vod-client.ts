@@ -1,4 +1,5 @@
-import type { Version, Health } from './quality'
+import type { RecordItem } from './shared/vod'
+export type { Film, Source, Part, Detail, RecordItem } from './shared/vod'
 import { ref } from 'vue'
 export const viewer = ref<{ id: string; name: string }>()
 let synced: Record<string, RecordItem> = {}
@@ -29,43 +30,6 @@ export function saveRemote(film: string, item: RecordItem, finished: boolean) {
     .catch(() => {
       syncWarning.value = '网络异常，进度未同步'
     })
-}
-export type Film = {
-  film: string
-  name: string
-  area: string
-  year: string
-  category: string
-  genre: string
-  remark: string
-  sources: number
-}
-export type Part = {
-  key: string
-  label: string
-  path: string
-  version?: Version
-  local?: string
-  cached?: number
-  pinned?: boolean
-}
-export type Source = {
-  id: string
-  name: string
-  episodes: Part[]
-  provider?: number
-  health?: Health
-  version?: Version
-  issues?: { missing: number[]; duplicates: number; unsorted: boolean }
-}
-export type Detail = Film & { actors: string; director: string; synopsis: string; routes: Source[] }
-export type RecordItem = {
-  route: string
-  episode: string
-  label: string
-  time: number
-  duration: number
-  at: number
 }
 export function read<T>(name: string, initial: T): T {
   try {

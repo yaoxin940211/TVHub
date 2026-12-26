@@ -17,25 +17,10 @@ import {
 import { state, channels, refresh, time, good, available, full } from './client'
 import Clients from './Clients.vue'
 import { labelQuality } from './quality'
-import type { UpdateStatus } from './updates'
+import { useUpdates } from './use-updates'
+import type { AdminOverview, Source } from './shared/admin'
 const Monitor = defineAsyncComponent(() => import('./Monitor.vue'))
 const clientSettings = ref({ users: [] as { id: string; name: string }[], lan: [] as string[], port: 3000 })
-type Source = {
-  id: number
-  title: string
-  kind: string
-  address: string
-  updated: number
-  enabled: number
-  count: number
-  pages: number | null
-  done: number
-  archived: number
-  changing?: string
-  processed?: number
-  finished: number | null
-  error: string
-}
 const sources = ref<Source[]>([]),
   logged = ref(false),
   loading = ref(true),
@@ -88,72 +73,19 @@ const cache = ref<{ limitGB: number; bytes: number; warning: string }>()
 const draft = ref<number | ''>('')
 const cacheNotice = ref('')
 const saving = ref('')
-const updates = ref<UpdateStatus>()
-const checking = ref(false)
-const checkError = ref('')
-const showResult = ref(false)
-const local = ref(false)
-const upgradeTarget = ref('')
-const upgradeMessage = ref('')
-const upgradeDone = ref(false)
-let upgradeTimer = 0
-async function upgrade() {
-  const target = updates.value?.latest
-  if (!target || upgradeTarget.value || checking.value) return
-  if (
-    !confirm(
-      `确认升级到 ${target}？请先备份数据。安装包校验通过后将自动停止并重启服务，播放和下载会中断，管理员需要重新登录。`,
-    )
-  ) return
-  upgradeTarget.value = target
-  upgradeMessage.value = '正在启动升级工具…'
-  try {
-    await api('upgrade', { version: target })
-    upgradeMessage.value = '正在下载并校验安装包，当前服务仍可使用。'
-    const deadline = Date.now() + 20 * 60 * 1000
-    const poll = async () => {
-      try {
-        const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) })
-        const data = await response.json()
-        if (data.service === 'TVHub' && data.version && !data.upgrading) {
-          upgradeMessage.value = data.version === target
-            ? `升级成功，${target} 已在后台运行。请重新登录。`
-            : `升级未完成，当前仍运行 ${data.version}。请检查网络、磁盘空间和文件占用后重试。`
-          upgradeDone.value = true
-          return
-        }
-      } catch {
-        upgradeMessage.value = '正在等待服务重新连接…'
-      }
-      if (Date.now() >= deadline) {
-        upgradeDone.value = true
-        upgradeMessage.value = '等待超时，请在服务电脑上检查 TVHub 是否已启动。'
-        return
-      }
-      upgradeTimer = window.setTimeout(poll, 2000)
-    }
-    upgradeTimer = window.setTimeout(poll, 1500)
-  } catch (e: any) {
-    upgradeTarget.value = ''
-    checkError.value = e.message
-  }
-}
-function reload() {
-  location.reload()
-}
-async function checkUpdates() {
-  if (checking.value) return
-  checking.value = true
-  showResult.value = true
-  checkError.value = ''
-  try {
-    updates.value = await api('updates', {})
-  } catch (e: any) {
-    checkError.value = e.message
-  } finally {
-    checking.value = false
-  }
-}
+const {
+  updates,
+  checking,
+  checkError,
+  showResult,
+  local,
+  upgradeTarget,
+  upgradeMessage,
+  upgradeDone,
+  upgrade,
+  reload,
+  checkUpdates,
+} = useUpdates(api)
 function selectView(name: string) {
   view.value = name
   window.history.replaceState(null, '', name === '运行状态' ? '/admin#runtime' : '/admin')
@@ -217,7 +149,7 @@ async function api(action = '', body?: object) {
 }
 async function load() {
   try {
-    const data = await api()
+    const data: AdminOverview = await api()
     logged.value = true
     local.value = data.local
     if (!checking.value) updates.value = data.updates
@@ -297,7 +229,6 @@ onMounted(() => {
 })
 onUnmounted(() => {
   clearInterval(timer)
-  clearTimeout(upgradeTimer)
 })
 </script>
 <template>
@@ -343,9 +274,11 @@ onUnmounted(() => {
             校验通过后将自动重启服务，播放和下载会中断。
           </p>
           <p v-else-if="updates.available && updates.portable" class="sub">
-            {{ updates.automatic
-              ? '停止服务后，运行 start.cmd 即可自动升级。'
-              : '自动升级已关闭。在服务电脑上停止服务后，运行 update.cmd 手动升级。' }}
+            {{
+              updates.automatic
+                ? '停止服务后，运行 start.cmd 即可自动升级。'
+                : '自动升级已关闭。在服务电脑上停止服务后，运行 update.cmd 手动升级。'
+            }}
           </p>
           <p v-else-if="updates.available" class="sub">请备份数据后，按源码部署方式更新服务。</p>
           <span v-if="updates.checkedAt" class="sub">
@@ -358,7 +291,9 @@ onUnmounted(() => {
             class="primary"
             :disabled="checking || updates.failed"
             @click="upgrade"
-          ><ArrowUpCircle :size="16" />一键升级</button>
+          >
+            <ArrowUpCircle :size="16" />一键升级
+          </button>
           <a href="https://github.com/yaoxin940211/TVHub/releases/latest" target="_blank" rel="noopener">
             查看更新日志<ExternalLink :size="14" />
           </a>

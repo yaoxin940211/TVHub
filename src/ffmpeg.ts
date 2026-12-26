@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 // The portable CommonJS bundle has no import.meta.url.
 const here = typeof __dirname === 'string' ? __dirname : dirname(fileURLToPath(import.meta.url))
 function executable(name: string) {
-  return process.platform === 'win32' && process.arch === 'x64'
+  return process.platform === 'win32' && process.arch === 'x64' && process.env.TVHUB_BUNDLE !== 'server'
     ? join(here, '..', 'runtime', name + '.exe')
     : name
 }

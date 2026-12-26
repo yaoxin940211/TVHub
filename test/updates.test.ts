@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { once } from 'node:events'
+import { listenOnLoopback } from './helpers/listen.ts'
 import express from 'express'
 import pkg from '../package.json' with { type: 'json' }
 import { createUpdateChecker, installUpgrade, newerStable } from '../src/updates.ts'
@@ -68,14 +68,20 @@ test('一键升级仅接受本机便携版已确认的新版本，准备失败�
   let stops = 0
   let ready!: () => void
   let failed!: () => void
-  const preparing = installUpgrade(app, status, () => stops++, (tag, onReady, onFailure) => {
-    assert.equal(tag, 'v9.0.0')
-    ready = onReady
-    failed = onFailure
+  const preparing = installUpgrade(
+    app,
+    status,
+    () => stops++,
+    (tag, onReady, onFailure) => {
+      assert.equal(tag, 'v9.0.0')
+      ready = onReady
+      failed = onFailure
+    },
+  )
+  const server = await listenOnLoopback(app)
+  t.after(() => {
+    server.close()
   })
-  const server = app.listen(0, '127.0.0.1')
-  t.after(() => { server.close() })
-  await once(server, 'listening')
   const addr = server.address()
   assert.ok(addr && typeof addr !== 'string')
   const post = async (version = 'v9.0.0', lan = false) => {

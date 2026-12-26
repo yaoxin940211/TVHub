@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="bay"><display-name>海湾频道</display-name></channel>
+  <programme channel="bay" start="{{start}}" stop="{{end}}"><title>沿海漫步</title></programme>
+</tv>

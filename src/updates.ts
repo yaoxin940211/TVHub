@@ -1,3 +1,4 @@
+import type { UpdateStatus } from './shared/admin.ts'
 import pkg from '../package.json' with { type: 'json' }
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -33,10 +34,13 @@ export function newerStable(current: string, latest: string) {
 
 export function createUpdateChecker(request = fetch) {
   const current = 'v' + pkg.version
-  const status = {
+  const status: UpdateStatus = {
     current,
-    automatic: process.env.TVHUB_AUTO_UPDATE !== '0',
-    portable: typeof __filename === 'string',
+    automatic: process.env.TVHUB_AUTO_UPDATE !== '0' && process.env.TVHUB_OFFLINE !== '1',
+    portable:
+      process.platform === 'win32' &&
+      typeof __filename === 'string' &&
+      process.env.TVHUB_BUNDLE === 'portable',
     latest: '',
     available: false,
     checkedAt: 0,
@@ -45,6 +49,7 @@ export function createUpdateChecker(request = fetch) {
   let pending: Promise<typeof status> | undefined
   async function refresh() {
     try {
+      if (process.env.TVHUB_OFFLINE === '1') throw Error('离线模式')
       const latest = await latestTag(request)
       status.latest = latest
       status.available = newerStable(current, latest)
@@ -62,7 +67,7 @@ export function createUpdateChecker(request = fetch) {
   return { status, check }
 }
 
-export type UpdateStatus = ReturnType<typeof createUpdateChecker>['status']
+export type { UpdateStatus } from './shared/admin.ts'
 
 // A detached cmd launcher keeps PowerShell alive after the server exits.
 // Only pass server-generated arguments to the shell.

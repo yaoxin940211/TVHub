@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseList, parseGuide, normalize } from '../src/parse.ts'
-import { once } from 'node:events'
+import { listenOnLoopback } from './helpers/listen.ts'
 import express from 'express'
 import { Response } from 'undici'
 import { allowedDnsAddress, checkUrl, publicAnswers } from '../src/network.ts'
@@ -85,11 +85,10 @@ test('按本地清单的字节数处理 Infuse 范围请求，分片保留扩展
       return Object.defineProperty(r, 'url', { value: url })
     },
   )
-  const server = app.listen(0, '127.0.0.1')
+  const server = await listenOnLoopback(app)
   t.after(() => {
     server.close()
   })
-  await once(server, 'listening')
   const addr = server.address()
   assert(addr && typeof addr !== 'string')
   const path = '/media/v1-0-0.m3u8'
@@ -163,11 +162,10 @@ test('直播订阅先并行选择，再固定时间线，上游错误时自动�
       )
     },
   )
-  const server = app.listen(0, '127.0.0.1')
+  const server = await listenOnLoopback(app)
   t.after(() => {
     server.close()
   })
-  await once(server, 'listening')
   const addr = server.address()
   assert(addr && typeof addr !== 'string')
   const url = 'http://127.0.0.1:' + addr.port + '/live/channel.m3u8'

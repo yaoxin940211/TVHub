@@ -1,3 +1,4 @@
+import type { VodPageResult, Detail } from './shared/vod.ts'
 import { catalogJson } from './assets.ts'
 import type { VideoCache } from './video-cache.ts'
 import { bytes as traffic, history } from './runtime.ts'
@@ -24,8 +25,7 @@ export function resolveVod(key: string) {
   const routes: Route[] = JSON.parse(String(row.routes))
   return routes[Number(match[2])]?.episodes[Number(match[3])]?.url
 }
-const cache = 'data/posters'
-mkdirSync(cache, { recursive: true })
+const posterDirectory = 'data/posters'
 const fetching = new Map<string, ReturnType<typeof image>>()
 function poster(url: string) {
   let result = fetching.get(url)
@@ -36,7 +36,7 @@ function poster(url: string) {
   return result
 }
 async function image(url: string) {
-  const path = cache + '/' + createHash('sha256').update(url).digest('hex')
+  const path = posterDirectory + '/' + createHash('sha256').update(url).digest('hex')
   const local = await readFile(path).catch(() => null)
   const bytes = local ?? (await readBytes(await openRemote(url, AbortSignal.timeout(6000)), 4 * 1024 * 1024))
   const type =
@@ -59,6 +59,7 @@ export function installVod(
   cache?: VideoCache,
   localFile?: (film: string, url: string) => string | undefined,
 ) {
+  mkdirSync(posterDirectory, { recursive: true })
   app.get('/api/logos/:id', async (req, res) => {
     const url = streamLogo(Number(req.params.id))
     if (url)
@@ -85,7 +86,7 @@ export function installVod(
           .prepare("SELECT id FROM sources WHERE kind='vod' AND enabled=1")
           .all()
           .some((s) => active.includes(Number(s.id)))
-      await catalogJson(res, { ...data, syncing })
+      await catalogJson(res, { ...data, syncing } satisfies VodPageResult)
     } catch (error) {
       console.warn('片库查询失败', error)
       res.status(503).json({ error: '片库暂时不可用，请稍后重试' })
@@ -116,7 +117,7 @@ export function installVod(
   app.get('/api/vod/:film', (req, res) => {
     const rows = pick(req.params.film)
     if (!rows.length) return res.status(404).json({ error: '片目已下架或来源已停用' })
-    const { film, name, year, category, area, genre } = rows[0]
+    const { film, name, year, category, area, genre } = rows[0] as unknown as Detail
     const field = (key: string) =>
       rows.map((r) => String(r[key] || '')).find((v) => v && !/^(暂无|未知|不详|无)$/.test(v)) || ''
     const actors = field('actors'),
@@ -126,7 +127,7 @@ export function installVod(
       const groups: Route[] = JSON.parse(String(row.routes))
       return groups.map((g, i) => ({
         id: row.id + '-' + i,
-        provider: row.source,
+        provider: Number(row.source),
         health: history('v' + row.source),
         version: g.version || versionOf(String(row.name), String(row.remark), g.code),
         issues: g.issues || episodeIssues(g.episodes),
@@ -142,6 +143,17 @@ export function installVod(
         })),
       }))
     })
-    return catalogJson(res, { film, name, year, category, area, genre, actors, director, synopsis, routes })
+    return catalogJson(res, {
+      film,
+      name,
+      year,
+      category,
+      area,
+      genre,
+      actors,
+      director,
+      synopsis: String(synopsis || ''),
+      routes,
+    } satisfies Detail)
   })
 }

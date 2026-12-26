@@ -138,7 +138,9 @@ test('宽泛短词查询总数、精确标题优先及翻页，在刷新和索�
   }))
   storePage(db, 1, data, base)
   initSearch(db)
-  while (updateSearch(db)) {}
+  while (updateSearch(db)) {
+    /* process all dirty batches */
+  }
   const queries = reader(db)
   const check = () => {
     for (const q of ['a', 'A', '片a', '样', '样片']) {
@@ -172,7 +174,9 @@ test('后台大来源变更支持中断后恢复，其他来源同名片目及�
   storePage(db, 1, data, base)
   storePage(db, 2, data.slice(0, 17), base)
   initSearch(db)
-  while (updateSearch(db)) {}
+  while (updateSearch(db)) {
+    /* process all dirty batches */
+  }
   db.exec(
     "INSERT INTO vod_changes(source,action) VALUES(1,'toggle'); UPDATE sources SET enabled=0 WHERE id=1",
   )
@@ -188,7 +192,9 @@ test('后台大来源变更支持中断后恢复，其他来源同名片目及�
     "INSERT INTO vod_changes(source,action) VALUES(1,'remove'); UPDATE sources SET enabled=0 WHERE id=1; DELETE FROM vod WHERE source=1 AND CAST(remote AS INTEGER)<40",
   )
   await resumeChanges(db)
-  while (updateSearch(db)) {}
+  while (updateSearch(db)) {
+    /* process all dirty batches */
+  }
   assert.equal(reader(db).web({ q: '样本' }).total, 17)
   assert.equal(db.prepare('SELECT count(*) n FROM vod_changes').get()?.n, 0)
   assert.equal(db.prepare('SELECT count(*) n FROM vod WHERE source=1').get()?.n, 0)

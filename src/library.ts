@@ -1,90 +1,25 @@
+import type { Line } from './shared/live.ts'
 import { recheckDelay, cleanChannel, mergeSchedule } from './health.ts'
 import { history, pressure, logEvent, syncResult, bytes as countBytes } from './runtime.ts'
-import { DatabaseSync } from 'node:sqlite'
-import { initVod, needsHistory, type SyncProgress } from './vod.ts'
-import { initVodIndex } from './vod-index.ts'
-import { mkdirSync } from 'node:fs'
+import { openDatabase, insertSource } from './database.ts'
+import { needsHistory, type SyncProgress } from './vod.ts'
 import { maintenance, type Maintenance } from './catalog.ts'
 import { applyMaintenance } from './maintenance.ts'
 import { probe, checkProgress } from './media.ts'
 import { openRemote, readBytes, reason } from './network.ts'
 
-mkdirSync('data', { recursive: true })
-export const db = new DatabaseSync('data/tvhub.db')
-db.exec(
-  'PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=10000; PRAGMA cache_size=-98304;',
-)
-db.exec(`
-CREATE TABLE IF NOT EXISTS sources(
- id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, kind TEXT, address TEXT, category TEXT,
- enabled INTEGER DEFAULT 1, updated INTEGER DEFAULT 0, error TEXT DEFAULT '', count INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS guide_suggestions(
- source INTEGER REFERENCES sources ON DELETE CASCADE,address TEXT,PRIMARY KEY(source,address));
-CREATE TABLE IF NOT EXISTS streams(
- id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, checked INTEGER DEFAULT 0,
- width INTEGER, height INTEGER, codec TEXT, elapsed INTEGER, error TEXT DEFAULT '',
- successes INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS entries(
- source INTEGER REFERENCES sources ON DELETE CASCADE, stream INTEGER REFERENCES streams ON DELETE CASCADE,
- name TEXT, category TEXT, tvg TEXT, PRIMARY KEY(source,stream));
-CREATE TABLE IF NOT EXISTS programs(
- source INTEGER REFERENCES sources ON DELETE CASCADE, tvg TEXT,name TEXT,start INTEGER,end INTEGER,title TEXT);
-CREATE INDEX IF NOT EXISTS byname ON programs(name,end);
-CREATE INDEX IF NOT EXISTS bytvg ON programs(tvg,end);
-`)
-const streamColumns = new Set(
-  db
-    .prepare('PRAGMA table_info(streams)')
-    .all()
-    .map((row) => row.name),
-)
-for (const [key, definition] of Object.entries({
-  logo: "TEXT DEFAULT ''",
-  hdr: 'INTEGER DEFAULT 0',
-  failures: 'INTEGER DEFAULT 0',
-})) {
-  if (!streamColumns.has(key)) db.exec('ALTER TABLE streams ADD COLUMN ' + key + ' ' + definition)
-}
-function transaction(fn: () => void) {
-  db.exec('BEGIN')
-  try {
-    fn()
-    db.exec('COMMIT')
-  } catch (e) {
-    db.exec('ROLLBACK')
-    throw e
-  }
+// One process owns one library and its scheduler. Tests can also use openDatabase directly.
+export let db: ReturnType<typeof openDatabase>
+export function openLibrary(file = 'data/tvhub.db', options?: Parameters<typeof openDatabase>[1]) {
+  if (db?.isOpen) throw Error('片库已打开')
+  db = openDatabase(file, options)
+  return db
 }
 export function addSource(title: string, kind: string, address: string, category = '其他') {
-  return Number(
-    db
-      .prepare('INSERT INTO sources(title,kind,address,category) VALUES(?,?,?,?)')
-      .run(title, kind, address, category).lastInsertRowid,
-  )
+  return insertSource(db, title, kind, address, category)
 }
-if (!db.prepare("SELECT 1 FROM sqlite_sequence WHERE name='sources'").get()) {
-  transaction(() => {
-    addSource(
-      'Guovin · 国内 IPv4',
-      'list',
-      'https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/ipv4/result.m3u',
-      '地方',
-    )
-    addSource('iptv-org · 中国', 'list', 'https://iptv-org.github.io/iptv/countries/cn.m3u', '地方')
-    addSource('iptv-org · 国际科教', 'list', 'https://iptv-org.github.io/iptv/categories/science.m3u', '国际')
-    addSource('51zmt · 电视节目单', 'epg', 'http://epg.51zmt.top:8000/e.xml')
-  })
-}
-initVod(db)
-initVodIndex(db)
 export function clean() {
   db.exec('DELETE FROM streams WHERE id NOT IN (SELECT stream FROM entries)')
-}
-// Inspector v2 requires an advancing playlist as well as a decodable frame.
-if (db.prepare('PRAGMA user_version').get()?.user_version === 0) {
-  db.exec(
-    'UPDATE streams SET checked=0, width=NULL,height=NULL,codec=NULL,elapsed=NULL WHERE height IS NOT NULL; PRAGMA user_version=2;',
-  )
 }
 const updating = new Set<number>()
 const subscriptionsRunning = new Set<number>()
@@ -355,19 +290,7 @@ export function guide(name: string) {
     .slice(0, 80)
     .map(({ start, end, title }) => ({ start, end, title }))
 }
-type Row = {
-  name: string
-  id: number
-  sourceId: number
-  category: string
-  error: string
-  checked: number
-  failures: number
-  height: number
-  codec: string
-  hdr: number
-  hasLogo: number
-}
+type Row = Line & { hasLogo: number; failures: number }
 export function catalog() {
   const rows = db
     .prepare(

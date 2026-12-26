@@ -10,7 +10,68 @@ permissions:
   contents: read
 
 jobs:
+  quick:
+    if: github.event_name == 'pull_request' || !github.event.deleted
+    name: Typecheck, lint and fast tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - run: npm ci
+      - run: npm run check
+
+  native:
+    needs: quick
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - run: npm ci
+      - name: Prepare FFmpeg
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          else
+            command -v ffmpeg >/dev/null || brew install ffmpeg
+          fi
+          ffmpeg -version && ffprobe -version
+      - run: npm test
+      - run: npm run pack:server
+      - run: node scripts/smoke.mjs
+      - run: npm run pack:source
+      - if: runner.os == 'macOS'
+        run: |
+          npx playwright install webkit
+          npx playwright test --browser=webkit --grep 触屏下载
+      - if: runner.os == 'Linux'
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:ui
+          docker build -t tvhub:test .
+          node scripts/docker-smoke.mjs tvhub:test
+
   check:
+    needs: quick
     if: github.event_name == 'pull_request' || !github.event.deleted
     name: TVHub Windows CI
     runs-on: windows-2025
@@ -39,6 +100,8 @@ jobs:
       - run: npm ci
       - name: Test, build and package
         run: npm run release
+      - run: node scripts/smoke.mjs --portable
+      - run: node scripts/smoke.mjs
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
@@ -48,6 +111,8 @@ jobs:
           retention-days: 1
           compression-level: 0
           path: |
+            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Server.tar.gz
+            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Server.tar.gz.sha256
             release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Source.zip
             release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Source.zip.sha256
             release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Lite.zip
@@ -57,7 +122,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && !github.event.deleted
-    needs: check
+    needs: [check, native]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -74,8 +139,8 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           files=()
-          for edition in Source Windows-x64-Lite Windows-x64-Updater; do
-            zip="TVHub-$tag-$edition.zip"
+          for edition in Source.zip Server.tar.gz Windows-x64-Lite.zip Windows-x64-Updater.zip; do
+            zip="TVHub-$tag-$edition"
             tr -d '\r' < "$zip.sha256" | sha256sum --check -
             files+=("$zip" "$zip.sha256")
           done

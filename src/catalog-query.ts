@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { searchTerms } from './search-index.ts'
 import type { Route } from './vod.ts'
 import { episodeIssues, versionOf } from './quality.ts'
-import type { Film } from './vod-client.ts'
+import type { Film } from './shared/vod.ts'
 
 export type TitleQuery = {
   where: string[]

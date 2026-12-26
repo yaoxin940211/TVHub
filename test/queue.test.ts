@@ -1,11 +1,11 @@
 import { rm } from 'node:fs/promises'
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { listenOnLoopback } from './helpers/listen.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import express from 'express'
 import { installDownloads } from '../src/downloads.ts'
@@ -70,8 +70,7 @@ async function queue(t: TestContext) {
     progress({ bytes: 7, done: 1, total: 1, merging: false }, 7)
     return 7
   })
-  const server = app.listen(0, '127.0.0.1')
-  await once(server, 'listening')
+  const server = await listenOnLoopback(app)
   const address = server.address()
   assert(address && typeof address === 'object')
   const url = 'http://127.0.0.1:' + address.port + '/api/downloads'
@@ -111,6 +110,7 @@ async function queue(t: TestContext) {
   })
   return {
     update,
+    db,
     url,
     dir,
     post,
@@ -220,4 +220,20 @@ test('无匹配版时不串集，保留集号，目录名避开 Windows 设备�
       '测试剧第2季 (2026) [aabbccdd].mp4',
     ),
   )
+})
+test('手机只复用同集同版的已完成文件，签名轮换不重复下载，换集或换线不会串片', async (t) => {
+  const { post, db, update, finish, store, dir, calls } = await queue(t)
+  await post({ action: 'add', film: 'movie', paths: [path(0)] })
+  const [done] = await finish((jobs) => jobs[0].state === 'done')
+  const select = (p = path(0)) => downloadOptions(db, 'movie').get(p)!
+  const file = join(dir, done.file)
+  assert.equal(store.completedFile(select()), realpathSync(file))
+  update(1, 4, '正片', 'rotated')
+  assert.equal(store.completedFile(select()), realpathSync(file))
+  assert.equal(store.completedFile(select(path(1))), undefined)
+  assert.equal(store.completedFile(select('/media/v2-0-0.mp4')), undefined)
+  assert.equal(store.completedFile(select('/media/v3-0-0.mp4')), undefined)
+  assert.equal(calls.length, 1)
+  await rm(file)
+  assert.equal(store.completedFile(select()), undefined)
 })
