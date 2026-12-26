@@ -2,6 +2,7 @@ import { installAssets, catalogJson } from './assets.ts'
 import { subscriptions } from './subscriptions.ts'
 import { installPlayback } from './playback-api.ts'
 import { installMonitor } from './monitor.ts'
+import { createUpdateChecker } from './updates.ts'
 import { installRuntime } from './runtime.ts'
 import { startCatalog, readCatalog, maintenance, setCatalogPressure } from './catalog.ts'
 import express from 'express'
@@ -74,6 +75,10 @@ const downloads = installDownloads(app, db, undefined, undefined, videoCache)
 installVod(app, videoCache, downloads.localFile)
 installPlayback(app, videoCache)
 installMonitor(app, videoCache, downloads)
+const updates = createUpdateChecker()
+app.post('/api/admin/updates', async (_req, res) => {
+  res.json(await updates.check())
+})
 app.post('/api/admin/cache', async (req, res) => {
   try {
     res.json(await videoCache.configure(req.body?.limitGB, req.body?.action === 'clear'))
@@ -85,6 +90,7 @@ app.get('/api/admin', async (_req, res) => {
   await videoCache.ready
   res.json({
     cache: videoCache.status(),
+    updates: updates.status,
     sources: db
       .prepare(
         `SELECT s.id,title,kind,CASE WHEN kind='inline' THEN '' ELSE address END AS address,enabled,updated,error,count,
@@ -204,6 +210,10 @@ const server = app.listen(port, localOnly ? '127.0.0.1' : '0.0.0.0', () => {
     })
       .on('error', () => console.warn('请手动在浏览器中打开观看地址。'))
       .unref()
+  }
+  if (updates.status.automatic) {
+    void updates.check()
+    setInterval(updates.check, 24 * 60 * 60 * 1000).unref()
   }
   syncAll()
   scheduleChecks()
