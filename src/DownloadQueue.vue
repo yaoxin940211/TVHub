@@ -51,7 +51,15 @@ type Queue = {
   scheduled: boolean
   follows?: { name: string; film: string }[]
   jobs: Job[]
-  stats?: { active: number; waiting: number; rateKB: number; speed: number; jobs: number; capacity: number }
+  stats?: {
+    active: number
+    waiting: number
+    rateKB: number
+    autoLimited?: boolean
+    speed: number
+    jobs: number
+    capacity: number
+  }
 }
 const data = shallowRef<Queue>(),
   busy = ref(false),
@@ -83,6 +91,11 @@ const offset = computed(() => Math.min(current.value, pages.value - 1))
 const rows = computed(() => visible.value.slice(offset.value * count, (offset.value + 1) * count))
 const queued = computed(() => jobs.value.filter((j) => j.state === 'queued'))
 const stats = computed(() => data.value?.stats)
+const rateLabel = computed(() => {
+  const s = stats.value
+  if (!s?.rateKB) return '不限速'
+  return (s.autoLimited ? '卡顿降速 ' : '限速 ') + size(s.rateKB * 1024) + '/s'
+})
 const speed = computed(() => stats.value?.speed ?? jobs.value.reduce((n, j) => n + j.speed, 0))
 const checked = computed(
   () => rows.value.length > 0 && rows.value.every((j) => selected.value.includes(j.id)),
@@ -217,8 +230,7 @@ function openPlayer(j: Job) {
         <div class="status">
           <b>{{ data.scheduled ? '等待下载时段' : (stats?.jobs || 0) + ' 个任务进行中' }}</b>
           <span v-if="stats" class="sub"
-            >{{ stats.rateKB ? '限速 ' + size(stats.rateKB * 1024) + '/s' : '不限速' }} · 分片并发
-            {{ stats.active }} / {{ stats.capacity }}</span
+            >{{ rateLabel }} · 分片并发 {{ stats.active }} / {{ stats.capacity }}</span
           >
         </div>
         <div class="buttons">
@@ -250,7 +262,7 @@ function openPlayer(j: Job) {
           </select></label
         >
         <label
-          >总限速（KB/s，0 不限速）<input
+          >手动总限速（KB/s，0 不限速）<input
             type="number"
             required
             min="0"
@@ -258,7 +270,7 @@ function openPlayer(j: Job) {
             v-model.number="config.limitKB"
         /></label>
         <label class="inline"
-          ><input type="checkbox" v-model="config.playbackFirst" />播放优先，卡顿时自动降速</label
+          ><input type="checkbox" v-model="config.playbackFirst" />仅在播放卡顿时自动降速，流畅后解除</label
         >
         <label class="inline"><input type="checkbox" v-model="config.night" />仅在指定时段下载</label>
         <template v-if="config.night">

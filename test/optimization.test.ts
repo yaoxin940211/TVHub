@@ -17,6 +17,7 @@ import { parseList } from '../src/parse.ts'
 import { shareMedia } from '../src/shared-fetch.ts'
 import { subscriptions, guideSuggestions } from '../src/subscriptions.ts'
 import { Bandwidth, defaults, settingsFor, allowedTime } from '../src/bandwidth.ts'
+import { pressure, session } from '../src/runtime.ts'
 import { bufferTarget, defaultBuffer } from '../src/vod-buffer.ts'
 import { measure, warmed } from '../src/measure.ts'
 import { choices, defaultEpisode } from '../src/vod-selection.ts'
@@ -198,7 +199,54 @@ test('测速复用清单，解析多码率、时长和网速，并拒绝伪视�
   })
   assert.equal(bad.ok, false)
 })
-test('下载时段支持跨夜，播放优先动态收紧并发，任务和全局限速均生效', async () => {
+test('卡顿降速默认关闭，开启后只在卡顿时限制下载，恢复后仍遵守手动限速', () => {
+  let level = 2
+  const scheduler = new Bandwidth(() => level)
+  assert.equal(scheduler.settings.playbackFirst, false)
+  assert.equal(scheduler.rate, Infinity)
+  assert.equal(scheduler.concurrent, 48)
+  scheduler.settings.playbackFirst = true
+  assert.equal(scheduler.status().autoLimited, true)
+  assert.equal(scheduler.rate, 384)
+  assert.equal(scheduler.concurrent, 1)
+  level = 1
+  assert.equal(scheduler.status().rateKB, 0)
+  assert.equal(scheduler.status().autoLimited, false)
+  assert.equal(scheduler.concurrent, 48)
+  scheduler.settings.limitKB = 10240
+  level = 2
+  assert.equal(scheduler.rate, 384)
+  level = 1
+  assert.equal(scheduler.rate, 10240)
+  assert.equal(scheduler.concurrent, 40)
+  level = 2
+  scheduler.settings.limitKB = 90
+  assert.equal(scheduler.rate, 90)
+  assert.equal(scheduler.status().autoLimited, false)
+})
+test('多台设备卡顿时，最后一台恢复、暂停或退出才解除下载限制，失联会话会过期', (t) => {
+  const scheduler = new Bandwidth()
+  scheduler.settings.playbackFirst = true
+  t.after(() => {
+    session('a', {}, true)
+    session('b', {}, true)
+  })
+  session('a', { ip: 'a', state: '缓冲中' })
+  session('b', { ip: 'b', state: '缓冲中' })
+  assert.equal(pressure(Date.now() + 8000), 2)
+  assert.equal(pressure(Date.now() + 41000), 0)
+  session('a', { state: '播放中' })
+  assert.equal(scheduler.rate, 384)
+  session('b', { state: '播放中' })
+  assert.equal(scheduler.rate, Infinity)
+  session('a', { state: '缓冲中' })
+  session('a', { state: '已暂停' })
+  assert.equal(scheduler.rate, Infinity)
+  session('b', { state: '缓冲中' })
+  session('b', {}, true)
+  assert.equal(scheduler.rate, Infinity)
+})
+test('下载时段支持跨夜，卡顿时收紧并发，任务和全局限速均生效', async () => {
   const config = settingsFor({ ...defaults, night: true, startHour: 23, endHour: 7, limitKB: 90 })
   assert.equal(allowedTime(config, 23), true)
   assert.equal(allowedTime(config, 0), true)
@@ -206,14 +254,8 @@ test('下载时段支持跨夜，播放优先动态收紧并发，任务和全�
   assert.equal(allowedTime(config, 20), false)
   assert.throws(() => settingsFor({ ...config, limitKB: -1 }))
   assert.throws(() => settingsFor({ ...config, startHour: 7 }))
-  let pressure = 0
-  const scheduler = new Bandwidth(() => pressure)
-  assert.equal(scheduler.rate, Infinity)
-  pressure = 1
-  assert.equal(scheduler.concurrent, 4)
-  pressure = 2
-  assert.equal(scheduler.concurrent, 1)
-  assert.equal(scheduler.rate, 384)
+  const scheduler = new Bandwidth(() => 2)
+  scheduler.settings.playbackFirst = true
   let active = 0,
     max = 0
   await Promise.all(
