@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, Clapperboard, Heart, Pause, Play } from '@lucide/vue'
 import type { Film, RecordItem } from './vod-client'
 
@@ -35,6 +35,21 @@ function step(delta: number) {
   selected.value = props.films[(index.value + delta + count) % count].film
 }
 
+let hoverTimer: number | undefined
+function cancelPreview() {
+  clearTimeout(hoverTimer)
+  hoverTimer = undefined
+}
+function preview(event: PointerEvent, id: string) {
+  if (event.pointerType !== 'mouse' || hoverTimer !== undefined || current.value.film === id) return
+  // Skip posters the pointer only crosses on its way to another film.
+  hoverTimer = window.setTimeout(() => {
+    hoverTimer = undefined
+    selected.value = id
+  }, 90)
+}
+onBeforeUnmount(cancelPreview)
+
 const autoplay = computed(() => props.films.length > 1 && !paused.value && !hovering.value && !focused.value)
 watch(
   [autoplay, index],
@@ -63,6 +78,8 @@ function swipe(event: TouchEvent) {
     class="hero"
     aria-label="精选影片"
     aria-roledescription="轮播图"
+    @focusin="focused = ($event.target as HTMLElement).matches(':focus-visible')"
+    @focusout="focused = false"
     @keydown.left.prevent="step(-1)"
     @keydown.right.prevent="step(1)"
     @pointerenter="hovering = $event.pointerType === 'mouse'"
@@ -72,7 +89,7 @@ function swipe(event: TouchEvent) {
   >
     <template v-for="film in films" :key="film.film">
       <img
-        v-if="!failed.has(film.film)"
+        v-if="film.film === featured || !failed.has(film.film)"
         class="art"
         :class="{ active: film.film === current.film, wide: film.film === featured }"
         :src="film.film === featured ? '/assets/orbit.png' : '/api/vod/' + film.film + '/poster'"
@@ -81,16 +98,16 @@ function swipe(event: TouchEvent) {
       />
     </template>
     <div class="eyebrow"><Clapperboard :size="17" />精选影片</div>
-    <div class="caption" :key="current.film">
-      <h1 :title="current.name">{{ current.name }}</h1>
-      <p>{{ metadata }}</p>
+    <div class="caption">
+      <Transition name="fade">
+        <div :key="current.film">
+          <h1 :title="current.name">{{ current.name }}</h1>
+          <p>{{ metadata }}</p>
+        </div>
+      </Transition>
     </div>
-    <div
-      class="hero-actions"
-      @focusin="focused = ($event.target as HTMLElement).matches(':focus-visible')"
-      @focusout="focused = false"
-    >
-      <a class="primary" :href="link(current.film)">
+    <div class="hero-actions">
+      <a class="primary" :href="link(current.film)" target="_blank" rel="noopener">
         <Play fill="currentColor" :size="18" />{{ history[current.film]?.time ? '继续播放' : '立即播放' }}
       </a>
       <button @click="$emit('favorite', current.film)" :class="{ teal: saved }" :aria-pressed="saved">
@@ -102,12 +119,26 @@ function swipe(event: TouchEvent) {
       <button
         v-for="film in films"
         :key="film.film"
-        class="dot"
+        class="preview"
         :aria-current="film.film === current.film"
         :aria-label="'切换到' + film.name"
         :title="film.name"
+        @pointermove="preview($event, film.film)"
+        @pointerleave="cancelPreview"
+        @pointerdown="cancelPreview"
         @click="selected = film.film"
-      ></button>
+      >
+        <span class="cover">
+          <img
+            v-if="!failed.has(film.film)"
+            :src="'/api/vod/' + film.film + '/poster'"
+            alt=""
+            @error="failed.add(film.film)"
+          />
+          <Clapperboard v-else :size="20" />
+        </span>
+        <span class="name">{{ film.name }}</span>
+      </button>
       <button aria-label="下一部" @click="step(1)"><ChevronRight :size="18" /></button>
       <button :aria-label="paused ? '开始轮播' : '暂停轮播'" @click="paused = !paused">
         <component :is="paused ? Play : Pause" :size="14" fill="currentColor" />
@@ -145,21 +176,20 @@ function swipe(event: TouchEvent) {
   object-position: center 35%;
   mask-image: linear-gradient(to right, transparent, black 45%);
   opacity: 0;
-  transition: opacity 0.55s ease;
+}
+.art.active {
+  opacity: 1;
 }
 .art.wide {
   width: 100%;
   object-position: center 46%;
   mask-image: none;
 }
-.art.active {
-  opacity: 1;
-}
 .hero::after {
   content: '';
   background:
     linear-gradient(90deg, #060b15ed, #060b1585 41%, transparent 72%),
-    linear-gradient(0deg, #060b1590, transparent 45%);
+    linear-gradient(0deg, #060b15df, transparent 52%);
 }
 .eyebrow,
 .hero-actions,
@@ -174,14 +204,30 @@ function swipe(event: TouchEvent) {
   font-weight: 600;
 }
 .caption {
-  width: 70%;
+  display: grid;
+  width: 50%;
   text-shadow: 0 2px 10px #0009;
-  animation: reveal 0.35s ease;
 }
-@keyframes reveal {
-  from {
-    opacity: 0.45;
-    transform: translateY(5px);
+.caption > div {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .art {
+    transition: opacity 0.38s ease;
+  }
+  .fade-leave-active {
+    transition: opacity 0.12s ease;
+  }
+  .fade-enter-active {
+    transition: opacity 0.26s ease 0.09s, transform 0.26s ease 0.09s;
+  }
+  .fade-enter-from,
+  .fade-leave-to {
+    opacity: 0;
+  }
+  .fade-enter-from {
+    transform: translateY(8px);
   }
 }
 h1 {
@@ -214,35 +260,94 @@ p {
 }
 .controls {
   position: absolute;
-  right: 3%;
+  right: 2%;
   bottom: 20px;
-  gap: 0;
-  border-radius: 24px;
-  background: #080f19a8;
-  backdrop-filter: blur(12px);
+  gap: clamp(6px, 0.65vw, 11px);
 }
 .controls button {
-  width: 38px;
-  height: 38px;
-  border-radius: 24px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #080f1980;
 }
-.controls .dot {
-  width: 24px;
+.controls .preview {
+  flex-direction: column;
+  width: clamp(44px, 5.1vw, 82px);
+  height: auto;
+  gap: 6px;
+  border-radius: 8px;
+  background: none;
+  font-size: 12px;
+  color: #ffffffad;
+  text-shadow: 0 1px 4px #000;
 }
-.dot::before {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 5px;
-  background: #ffffff90;
-  transition: width 0.25s;
+.cover {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 5 / 7;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #223040;
+  opacity: 0.62;
+  transition: opacity 0.2s, box-shadow 0.2s;
 }
-.dot[aria-current='true']::before {
-  width: 21px;
-  background: var(--accent);
+.cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  min-height: 0;
 }
-.dot:hover::before {
-  background: var(--accent);
+.name {
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preview:hover .cover,
+.preview:focus-visible .cover,
+.preview[aria-current='true'] .cover {
+  opacity: 1;
+}
+.preview[aria-current='true'] .cover {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.preview[aria-current='true'] .name {
+  color: #fff;
+  font-weight: 600;
+}
+@media (max-width: 800px) {
+  .controls {
+    gap: 0;
+    border-radius: 24px;
+    background: #080f19a8;
+    backdrop-filter: blur(12px);
+  }
+  .controls button {
+    width: 38px;
+    height: 38px;
+    background: none;
+  }
+  .controls .preview {
+    width: 24px;
+    height: 38px;
+  }
+  .cover,
+  .name {
+    display: none;
+  }
+  .preview::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 5px;
+    background: #ffffff90;
+    transition: width 0.25s;
+  }
+  .preview[aria-current='true']::before {
+    width: 21px;
+    background: var(--accent);
+  }
 }
 @media (max-width: 700px) {
   .hero {
@@ -285,11 +390,8 @@ p {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .caption {
-    animation: none;
-  }
-  .art,
-  .dot::before {
+  .cover,
+  .preview::before {
     transition: none;
   }
 }
