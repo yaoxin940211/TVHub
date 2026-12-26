@@ -59,7 +59,7 @@ jobs:
             edition: Linux-arm64-Lite
           - os: macos-26-intel
             edition: macOS-x64-Lite
-          - os: macos-15
+          - os: macos-26
             edition: macOS-arm64-Lite
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -75,6 +75,25 @@ jobs:
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             sudo apt-get update
             sudo apt-get install -y ffmpeg musl-tools
+          elif [[ "$RUNNER_ARCH" == "X64" ]]; then
+            # Homebrew no longer ships Intel Mac bottles. These binaries only handle
+            # synthetic test data. The portable archive always builds its own FFmpeg.
+            tools="$RUNNER_TEMP/test-media"
+            mkdir -p "$tools"
+            cd "$tools"
+            base=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
+            for bin in ffmpeg ffprobe; do
+              curl -fsSL --retry 3 --max-time 120 --proto '=https' --proto-redir '=https' \
+                "$base/$bin-darwin-x64.gz" -o "$bin.gz"
+            done
+            shasum -a 256 -c <<'SUMS'
+          929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106  ffmpeg.gz
+          d4da574d6e2e197bd259b47d69cf262df9e312af24ad960444f6d806d3d4c186  ffprobe.gz
+          SUMS
+            gzip -d ffmpeg.gz ffprobe.gz
+            chmod +x ffmpeg ffprobe
+            echo "$tools" >> "$GITHUB_PATH"
+            export PATH="$tools:$PATH"
           else
             command -v ffmpeg >/dev/null || brew install ffmpeg
           fi

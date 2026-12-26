@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os'
 import { extract } from 'tar'
 import { join } from 'node:path'
-import { createTar, createZip } from '../packaging/archive.mjs'
+import { createTar, createZip, extractWindowsZip } from '../packaging/archive.mjs'
 
 test('源码与便携包在不同系统解压时保留中文台标名', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tvhub-zip-'))
@@ -12,6 +12,11 @@ test('源码与便携包在不同系统解压时保留中文台标名', (t) => {
   const name = '东方卫视.png'
   writeFileSync(join(dir, name), 'fixture')
   createZip(dir, 'example.zip', name)
+  if (process.platform === 'win32') {
+    const destination = join(dir, '中文 目录')
+    extractWindowsZip(join(dir, 'example.zip'), destination)
+    assert.equal(readFileSync(join(destination, name), 'utf8'), 'fixture')
+  }
   const zip = readFileSync(join(dir, 'example.zip'))
   // Central directory for the single entry. Non-ASCII names require the UTF-8 flag.
   const index = zip.indexOf(Buffer.from([0x50, 0x4b, 1, 2]))

@@ -11,6 +11,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { output, tag } from '../packaging/version.mjs'
 import { unixTarget } from '../packaging/unix.mjs'
 import { extract } from 'tar'
+import { extractWindowsZip } from '../packaging/archive.mjs'
 
 const portable = process.argv.includes('--portable')
 const unix = portable && process.platform !== 'win32' ? unixTarget() : null
@@ -186,8 +187,10 @@ async function run() {
   }
 }
 try {
-  if (archive.endsWith('.zip')) execFileSync('tar.exe', ['-xf', archive, '-C', work])
+  if (archive.endsWith('.zip')) extractWindowsZip(archive, work)
   else await extract({ cwd: work, file: archive, strict: true })
+  const logo = readFileSync(join(cwd, 'dist/assets/东方卫视.png'))
+  assert.equal(logo.readUInt32BE(0), 0x89504e47, '中文台标必须完整解压')
   if (unix) remux()
   const initial = await run()
   assert(initial > 0)

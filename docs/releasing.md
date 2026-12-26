@@ -71,7 +71,7 @@ git push origin refs/tags/v1.0.1
 
 ### Linux 和 macOS
 
-每台机器只打包本机系统和架构。使用官方 Node.js 22.16+ 二进制发行版（保留 `bin/` 上一级的 `LICENSE`）、curl、tar、make。Linux 还需 GCC、binutils、xz 和 musl-tools。macOS 使用 Xcode Command Line Tools 的 clang、otool 和 codesign，本地签名不含 Apple 公证。运行完整测试另需系统 FFmpeg 和 FFprobe。
+每台机器只打包本机系统和架构。使用官方 Node.js 22.16+ 二进制发行版（保留 `bin/` 上一级的 `LICENSE`）、curl、tar、make。Linux 还需 GCC、binutils、xz 和 musl-tools。macOS 使用 Xcode Command Line Tools 的 clang、otool 和 codesign，本地签名不含 Apple 公证。运行完整测试另需支持 libx264 的 FFmpeg 和 FFprobe。[Homebrew 的 FFmpeg 预编译包](https://formulae.brew.sh/formula/ffmpeg)只支持 Apple Silicon 版 macOS。Intel Mac 的 CI 从[固定版本的测试工具](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1)下载并校验二进制，仅用于合成媒体测试，分发包独立从源码构建。
 
 ```sh
 npm ci

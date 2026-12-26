@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { create } from 'tar'
 
 // Windows Server 2025 can crash in tar.exe with exit code 0xc0000005.
@@ -26,4 +26,26 @@ export function createZip(cwd, archive, ...entries) {
   } else {
     execFileSync('tar.exe', ['-a', '-cf', archive, '--options', 'zip:hdrcharset=UTF-8', ...entries], options)
   }
+}
+
+// Exercise the same ZIP reader as packaging/update.ps1. Windows tar.exe
+// can silently skip UTF-8 filenames on machines with a different locale.
+export function extractWindowsZip(archive, destination) {
+  const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  execFileSync(
+    shell,
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+        '[IO.Compression.ZipFile]::ExtractToDirectory($env:TVHUB_ZIP,$env:TVHUB_UNPACK)',
+    ],
+    {
+      env: { ...process.env, TVHUB_ZIP: resolve(archive), TVHUB_UNPACK: resolve(destination) },
+      stdio: 'inherit',
+      windowsHide: true,
+    },
+  )
 }
