@@ -288,7 +288,7 @@ onBeforeUnmount(() => {
       <p class="alert" v-if="error">{{ error }} <button @click="load">重试</button></p>
       <div class="posters" v-if="items.length">
         <section class="poster" v-for="item in items" :key="item.film">
-          <a :href="link(item.film)" :title="item.name">
+          <a :href="link(item.film)" :title="item.name" target="_blank" rel="noopener">
             <div class="cover">
               <img
                 v-if="!failed.has(item.film)"
