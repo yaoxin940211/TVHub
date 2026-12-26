@@ -13,6 +13,7 @@ import express from 'express'
 import { Response } from 'undici'
 import { downloadMedia, parseDownloadList, type FetchMedia } from '../src/download-media.ts'
 import { installDownloads } from '../src/downloads.ts'
+import { ffmpeg } from '../src/ffmpeg.ts'
 
 const base = 'https://example.org/video/index.m3u8'
 function temp(t: { after: (fn: () => void) => void }) {
@@ -172,7 +173,7 @@ test('并发分片遇到限流后退避减半，重试完成后逐步恢复', as
 })
 
 test('真实 FFmpeg 合并分片，恢复任务时复用已下载的分片', async (t) => {
-  if (spawnSync('ffmpeg', ['-version'], { windowsHide: true }).status !== 0) {
+  if (ffmpeg === 'ffmpeg' && spawnSync(ffmpeg, ['-version'], { windowsHide: true }).status !== 0) {
     t.skip('系统缺少 FFmpeg')
     return
   }
@@ -180,7 +181,7 @@ test('真实 FFmpeg 合并分片，恢复任务时复用已下载的分片', asy
     output = join(dir, '片目.mp4'),
     work = join(dir, 'work')
   execFileSync(
-    'ffmpeg',
+    ffmpeg,
     [
       '-hide_banner',
       '-loglevel',
@@ -246,7 +247,7 @@ test('真实 FFmpeg 合并分片，恢复任务时复用已下载的分片', asy
   assert.equal(calls.get('index0.ts'), 1)
   assert.equal(calls.size, 8)
   const result = execFileSync(
-    'ffmpeg',
+    ffmpeg,
     ['-v', 'error', '-i', output, '-f', 'null', '-', '-progress', 'pipe:1'],
     { encoding: 'utf8', windowsHide: true },
   )

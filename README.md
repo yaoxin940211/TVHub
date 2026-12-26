@@ -27,7 +27,7 @@
 
 ### 从源码运行
 
-准备 Node.js 22.16 或更高版本（含 npm），确保终端能执行 `ffmpeg -version` 和 `ffprobe -version`。克隆仓库后进入项目根目录，或解压源码包后进入 `TVHub-Source`，运行以下命令。
+准备 Node.js 22.16 或更高版本（含 npm）。克隆仓库后进入项目根目录，或解压源码包后进入 `TVHub-Source`，运行以下命令。
 
 ```sh
 npm ci
@@ -35,6 +35,10 @@ npm start
 ```
 
 `npm start` 会检查类型、构建前端并启动服务。在 Windows 上也可以双击根目录的 `start.cmd`。首次登录方式与便携版相同。
+
+- **Windows x64**　首次启动会从 [GyanD 的 GitHub 发布页](https://github.com/GyanD/codexffmpeg/releases/tag/8.0.1) 下载约 101 MiB 的 Essentials 压缩包，校验 SHA-256 后将 FFmpeg 和 FFprobe 安装到项目的 `runtime/`。后续启动会校验并复用这两个文件，缺失或版本不符时自动重新下载。无需修改系统 PATH。
+- **无法连接 GitHub 时**　可在其他电脑上下载同一版本的 `ffmpeg-8.0.1-essentials_build.zip`，将其中 `bin/` 下的 `ffmpeg.exe` 和 `ffprobe.exe` 放入 `runtime/` 后重试。
+- **其他平台**　请自行安装 FFmpeg 和 FFprobe，确保终端能执行 `ffmpeg -version` 和 `ffprobe -version`。
 
 ## 开始观看
 
@@ -104,6 +108,7 @@ $env:PORT = '3100'
 | `npm test` | 运行自动化测试，包含临时数据库和合成媒体测试。 |
 | `npm run build` | 检查类型并构建前端到 `dist/`。 |
 | `npm run serve` | 使用已有前端构建启动服务。 |
+| `npm run setup:ffmpeg` | 在 Windows x64 上预先下载或校验 FFmpeg 和 FFprobe。 |
 | `npm run release` | 在 Windows x64 上执行测试、构建并生成 Lite 便携包、升级工具、源码包和 SHA-256 校验文件。 |
 
 对 `main` 的改动通过 PR 合入。GitHub Actions 自动测试并试打包，推送与项目版本一致的 `v` 标签后自动发布。版本更新、打标签和本地验证步骤见[发布指南](docs/releasing.md)。

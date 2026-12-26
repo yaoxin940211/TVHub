@@ -1,4 +1,5 @@
 import { bandwidth } from './bandwidth.ts'
+import { ffmpeg } from './ffmpeg.ts'
 import { requireSpace, verifyVideo, type Verification } from './download-files.ts'
 import { bytes as trackBytes } from './runtime.ts'
 import type { VideoCache } from './video-cache.ts'
@@ -182,7 +183,7 @@ async function planFor(
 
 async function mergeHls(plan: Plan, files: string[], output: string, signal: AbortSignal) {
   const child = spawn(
-    'ffmpeg',
+    ffmpeg,
     [
       '-nostdin',
       '-hide_banner',

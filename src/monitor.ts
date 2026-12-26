@@ -1,5 +1,6 @@
 import type { Express } from 'express'
 import { execFile } from 'node:child_process'
+import { ffmpeg, ffprobe } from './ffmpeg.ts'
 import { promisify } from 'node:util'
 import { catalog, db, status } from './library.ts'
 import { readCatalog } from './catalog.ts'
@@ -100,7 +101,7 @@ async function binary(name: string) {
   }
 }
 async function diagnostic() {
-  const [ffmpeg, ffprobe] = await Promise.all([binary('ffmpeg'), binary('ffprobe')])
+  const [merge, probe] = await Promise.all([binary(ffmpeg), binary(ffprobe)])
   const t = performance.now()
   const { pending, indexed } = await readCatalog(db, 'stats', null)
   const elapsed = Math.round(performance.now() - t)
@@ -120,8 +121,8 @@ async function diagnostic() {
       ok: !!disk && disk.free > 512 * 1024 * 1024,
       detail: disk ? (disk.free / 1024 ** 3).toFixed(1) + ' GB' : '读取失败',
     },
-    { name: '分片合并', ok: !!ffmpeg, detail: ffmpeg || '找不到 FFmpeg' },
-    { name: '视频校验', ok: !!ffprobe, detail: ffprobe || '找不到 FFprobe' },
+    { name: '分片合并', ok: !!merge, detail: merge || '找不到 FFmpeg' },
+    { name: '视频校验', ok: !!probe, detail: probe || '找不到 FFprobe' },
   ]
   logEvent('诊断', '运行自检，' + checks.filter((c) => c.ok).length + ' / ' + checks.length + ' 项通过')
   return checks

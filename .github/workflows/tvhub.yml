@@ -36,17 +36,6 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
           if ($LASTEXITCODE -ne 0) { throw 'Tag must point to a commit on main' }
 
-      - name: Install static FFmpeg and FFprobe
-        run: |
-          $name = 'ffmpeg-8.0.1-essentials_build'
-          $zip = "$env:RUNNER_TEMP/$name.zip"
-          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/$name.zip" -OutFile $zip -MaximumRetryCount 3
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673') {
-            throw 'FFmpeg checksum mismatch'
-          }
-          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
-          "$env:RUNNER_TEMP/$name/bin" >> $env:GITHUB_PATH
-
       - run: npm ci
       - name: Test, build and package
         run: npm run release

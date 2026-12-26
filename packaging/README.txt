@@ -89,4 +89,4 @@ Infuse 通过 Emby 读取普通未加密 TS 点播时，TVHub 按需输出可拖
 若系统只返回 198.18.x.x 且连接超时，可改用 TVHUB_FAKE_IP_DNS=alidns 并重启。
 该选项默认关闭。当系统只返回上述网段、解析耗时超过 1.5 秒或出现 EAI_AGAIN 时，TVHub 通过 HTTPS
 向阿里公共 DNS 查询域名，只使用公网 IPv4，不修改系统 DNS。
-程序无需另外安装 Node.js、npm 或 FFprobe。第三方组件信息见 licenses 目录。
+程序无需另外安装 Node.js、npm、FFmpeg 或 FFprobe。第三方组件信息见 licenses 目录。
