@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, defineAsyncComponent } from 'vue'
-import { Download, ListVideo, X, Check } from '@lucide/vue'
+import { Download, X, Check } from '@lucide/vue'
 import { local, transfers } from './transfer-client'
 const DownloadQueue = defineAsyncComponent(() => import('./DownloadQueue.vue'))
 import type { Detail, Source, Part } from './vod-client'
 
-const props = defineProps<{ film?: Detail; line?: Source; part?: Part }>()
+const props = defineProps<{ film: Detail; line: Source; part: Part }>()
 const modal = ref<HTMLDialogElement>()
 const selected = ref<string[]>([])
 const source = shallowRef<Source>()
@@ -21,7 +21,7 @@ async function submit() {
   try {
     await transfers({
       action: following.value ? 'follow' : 'add',
-      film: props.film?.film,
+      film: props.film.film,
       paths: selected.value,
     })
     choosing.value = false
@@ -33,8 +33,8 @@ async function submit() {
 }
 function open() {
   source.value = props.line
-  selected.value = props.part ? [props.part.path] : []
-  choosing.value = !!source.value
+  selected.value = [props.part.path]
+  choosing.value = true
   following.value = false
   error.value = ''
   opened.value = true
@@ -42,8 +42,7 @@ function open() {
 }
 </script>
 <template>
-  <a v-if="local && !film" class="download-open" href="/vod?downloads=1"><ListVideo :size="17" />下载管理</a>
-  <button v-else-if="local" class="download-open" @click="open"><Download :size="16" />下载视频</button>
+  <button v-if="local" class="download-open" @click="open"><Download :size="16" />下载视频</button>
   <dialog ref="modal" aria-label="下载管理" @close="opened = false">
     <div class="row head">
       <h2><Download :size="19" />下载管理</h2>
@@ -55,7 +54,7 @@ function open() {
     </div>
     <p v-if="error && choosing" class="alert">{{ error }}</p>
     <section v-if="choosing && source" class="choose">
-      <h3>{{ film?.name }}</h3>
+      <h3>{{ film.name }}</h3>
       <div class="row sub">
         <span>{{ source.name }} · 共 {{ all.length }} 集</span>
         <button v-if="all.length > 1" @click="selected = selected.length === all.length ? [] : [...all]">
@@ -77,7 +76,7 @@ function open() {
         </button>
       </div>
       <p class="sub">仅下载你有权保存的未加密视频。每集单独保存为 MP4，重复任务会自动跳过。</p>
-      <label v-if="source.provider && (all.length > 1 || film?.category === '电视剧')" class="follow"
+      <label v-if="source.provider && (all.length > 1 || film.category === '电视剧')" class="follow"
         ><input v-model="following" type="checkbox" />自动追剧，继续下载这条线路后续更新的集数</label
       >
       <button class="submit" :disabled="busy || !selected.length || selected.length > 500" @click="submit">

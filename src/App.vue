@@ -5,6 +5,7 @@ import {
   Clapperboard,
   Heart,
   History,
+  ListVideo,
   Settings,
   Search,
   SlidersHorizontal,
@@ -28,12 +29,14 @@ import {
   type Program,
   type Channel,
 } from './client'
+import { local } from './transfer-client'
 const Admin = defineAsyncComponent(() => import('./Admin.vue'))
 const Vod = defineAsyncComponent(() => import('./Vod.vue'))
 const params = new URLSearchParams(location.search)
 const isVod =
   /^\/vod\/?$/.test(location.pathname) ||
   (['/', '/index.html'].includes(location.pathname) && !params.has('view'))
+const isDownloads = isVod && params.has('downloads')
 const gotoVod = () => {
   location.href = '/vod'
 }
@@ -199,7 +202,7 @@ onUnmounted(() => {
     <div class="bar">
       <a class="brand" href="/"><img src="/tv.svg" alt="" />TV<span>Hub</span></a>
       <nav>
-        <button :class="{ current: isVod && !view }" @click="gotoVod">
+        <button :class="{ current: isVod && !isDownloads && !view }" @click="gotoVod">
           <Clapperboard :size="18" />影视点播
         </button>
         <button :class="{ current: !isVod && !isAdmin && view === 0 }" @click="changeView(0)">
@@ -209,24 +212,42 @@ onUnmounted(() => {
           v-for="(label, i) in nav.slice(1)"
           :key="i"
           @click="changeView(i + 1)"
-          :class="{ current: view === i + 1 && !isAdmin }"
+          :class="{ current: view === i + 1 && !isAdmin && !isDownloads }"
         >
           <component :is="[Heart, History][i]" :size="18" />{{ label }}
         </button>
+        <a
+          v-if="local"
+          href="/vod?downloads=1"
+          target="_blank"
+          rel="noopener"
+          title="在新标签页打开下载管理"
+          :class="{ current: isDownloads }"
+          :aria-current="isDownloads ? 'page' : undefined"
+        >
+          <ListVideo :size="18" />下载管理
+        </a>
       </nav>
       <div class="right">
         <div class="clock">
           {{ today }} <strong>{{ time(now) }}</strong>
         </div>
-        <a href="/admin" :class="{ current: isAdmin }" aria-label="管理后台"
-          ><Settings :size="18" /><span>管理后台</span></a
+        <a
+          href="/admin"
+          target="_blank"
+          rel="noopener"
+          :class="{ current: isAdmin }"
+          aria-label="管理后台"
+          title="在新标签页打开管理后台"
         >
+          <Settings :size="18" /><span>管理后台</span>
+        </a>
       </div>
     </div>
   </header>
   <p class="alert" v-if="offline">无法连接 TVHub，正在重试…</p>
   <Admin v-if="isAdmin" />
-  <Vod v-else-if="isVod" :view="view" />
+  <Vod v-else-if="isVod" :view="view" :manager="isDownloads" />
   <main class="watch" v-else>
     <aside>
       <div class="filters">

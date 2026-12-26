@@ -3,7 +3,6 @@ import { computed, ref, watch, onMounted, onBeforeUnmount, defineAsyncComponent 
 import { Play, Search, X, ChevronLeft, ChevronRight, Heart, Film as FilmIcon, Layers } from '@lucide/vue'
 import { type Film, read, save, historyList, request, position } from './vod-client'
 import { loadViewer, viewer } from './vod-client'
-import Downloads from './Downloads.vue'
 import VodCarousel from './VodCarousel.vue'
 const ready = ref(false),
   loginOpen = ref(false),
@@ -24,10 +23,9 @@ async function account() {
   }
 }
 const Player = defineAsyncComponent(() => import('./VodPlayer.vue'))
-const props = defineProps<{ view: number }>()
+const props = defineProps<{ view: number; manager: boolean }>()
 const params = new URLSearchParams(location.search)
 const film = params.get('film')
-const manager = params.has('downloads')
 const DownloadQueue = defineAsyncComponent(() => import('./DownloadQueue.vue'))
 const categories = ['全部', '电影', '电视剧', '综艺', '动漫', '纪录片', '短剧']
 const year = ref(params.get('year') || ''),
@@ -185,7 +183,7 @@ async function refreshHistory() {
   }
 }
 onMounted(async () => {
-  if (manager) {
+  if (props.manager) {
     document.title = 'TVHub · 下载管理'
     ready.value = true
     return
@@ -243,12 +241,9 @@ onBeforeUnmount(() => {
     />
     <section class="library">
       <div class="row heading">
-        <div class="row">
-          <h2>
-            {{ view === 1 ? '收藏的影片' : view === 2 ? '点播历史' : '影视片库' }}<small>{{ total }}</small>
-          </h2>
-          <Downloads />
-        </div>
+        <h2>
+          {{ view === 1 ? '收藏的影片' : view === 2 ? '点播历史' : '影视片库' }}<small>{{ total }}</small>
+        </h2>
         <div class="vod-search" role="search">
           <div class="search">
             <Search :size="17" />
