@@ -29,7 +29,7 @@
 
 从[版本附件](https://github.com/yaoxin940211/TVHub/releases)选择和设备匹配的 `Lite.tar.gz`。Linux 支持 x64、ARM64，macOS 支持 Intel 和 Apple Silicon。解压后在 TVHub 目录运行 `./start.sh`（Linux）或 `./start.command`（macOS）。这四个便携包内置 Node.js、FFmpeg 和 FFprobe。通用 `Server.tar.gz` 仍使用系统依赖。
 
-Docker 镜像 `ghcr.io/yaoxin940211/tvhub` 同时支持 `linux/amd64` 和 `linux/arm64`，推荐选择明确的版本标签。也可在独立源码目录运行 `docker compose -p tvhub-home up -d --build`。选择包、校验、配置端口和持久卷的方法见[跨平台运行说明](docs/platforms.md)。新附件与镜像从启用此流程后的首个版本标签开始提供。
+Docker 镜像 `ghcr.io/yaoxin940211/tvhub` 同时支持 `linux/amd64` 和 `linux/arm64`，推荐选择明确的版本标签。也可在独立源码目录运行 `docker compose -p tvhub-home up -d --build`。选择包、校验、配置端口和持久卷的方法见[跨平台运行说明](docs/platforms.md)。跨平台免安装包和镜像从 [v1.2.0](https://github.com/yaoxin940211/TVHub/releases/tag/v1.2.0) 起提供。
 
 ### 从源码运行
 
