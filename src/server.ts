@@ -191,8 +191,8 @@ app.get(['/admin', '/vod'], (_req, res) => res.sendFile('index.html', { root: 'd
 const server = app.listen(port, localOnly ? '127.0.0.1' : '0.0.0.0', () => {
   const home = 'http://127.0.0.1:' + port
   console.log('TVHub 已启动，按 Ctrl+C 停止服务。')
-  console.log('电视直播  ' + home + '/')
-  console.log('影视点播  ' + home + '/vod')
+  console.log('影视点播  ' + home + '/')
+  console.log('电视直播  ' + home + '/?view=0')
   console.log('管理后台  ' + home + '/admin')
   console.log('直播订阅  ' + home + '/live.m3u  节目单  ' + home + '/epg.xml')
   console.log('首次观看账号 home，密码见 data\\initial-viewer.txt')
