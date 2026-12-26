@@ -23,6 +23,7 @@ const events: { at: number; kind: string; message: string }[] = []
 const health = new Map<string, Health>()
 const pending = new Set<string>()
 const delays = monitorEventLoopDelay({ resolution: 25 })
+const sessionTimeout = 40000
 const sessions = new Map<
   string,
   {
@@ -56,8 +57,7 @@ const syncState = new Map<
   { at: number; added: number; changed: number; removed: number; error: string; elapsed: number }
 >()
 let store: DatabaseSync | undefined,
-  activeUntil = 0,
-  stalledUntil = 0
+  activeUntil = 0
 let cpu = process.cpuUsage(),
   last = performance.now(),
   cpuPercent = 0,
@@ -101,12 +101,13 @@ export function history(key: string) {
   return health.get(key)
 }
 export function pressure(now = Date.now()): 0 | 1 | 2 {
-  return now < stalledUntil ? 2 : now < activeUntil || mediaClients > 0 ? 1 : 0
+  // A recovery heartbeat clears only that player's stall. Expire disconnected players.
+  for (const device of sessions.values())
+    if (device.state === '缓冲中' && now - device.at < sessionTimeout) return 2
+  return now < activeUntil || mediaClients > 0 ? 1 : 0
 }
-export function prioritize(stalling = false) {
-  const now = Date.now()
-  activeUntil = now + 16000
-  if (stalling) stalledUntil = now + 5000
+function prioritize() {
+  activeUntil = Date.now() + 16000
 }
 export function deviceName(agent: string) {
   return /Infuse/i.test(agent)
@@ -159,7 +160,7 @@ export function session(
   }
   sessions.set(id, next)
   if (sessions.size > 200) sessions.delete(sessions.keys().next().value!)
-  if (next.state !== '已暂停') prioritize(next.state === '缓冲中')
+  if (next.state !== '已暂停') prioritize()
   return true
 }
 export function trackStream(ip: string, device: string, mode: string, name: string, line: string) {
@@ -204,7 +205,7 @@ function sample() {
     lag = Math.max(0, Math.round(delays.percentile(95) / 1e6) - 25)
     delays.reset()
   }
-  for (const [key, v] of sessions) if (v.at < now - 40000) sessions.delete(key)
+  for (const [key, v] of sessions) if (now - v.at >= sessionTimeout) sessions.delete(key)
   for (const [key, v] of streams) if (v.at < now - 30000) streams.delete(key)
   try {
     flush()

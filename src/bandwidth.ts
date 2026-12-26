@@ -9,7 +9,7 @@ export type TransferSettings = {
   parallel: number
 }
 export const defaults: TransferSettings = {
-  playbackFirst: true,
+  playbackFirst: false,
   limitKB: 0,
   night: false,
   startHour: 0,
@@ -77,22 +77,23 @@ export class Bandwidth {
     private readonly readPressure: () => number = pressure,
     private readonly ceiling = 48,
   ) {}
-  get busy() {
-    return this.settings.playbackFirst ? this.readPressure() : 0
+  private get stalling() {
+    return this.settings.playbackFirst && this.readPressure() === 2
   }
   get concurrent() {
-    const auto = this.busy === 2 ? 1 : this.busy === 1 ? 4 : this.ceiling
-    return Math.min(this.ceiling, auto, Math.max(1, Math.ceil(this.rate / 256)))
+    if (this.stalling) return 1
+    return Math.min(this.ceiling, Math.max(1, Math.ceil((this.settings.limitKB || Infinity) / 256)))
   }
   get rate() {
-    const auto = this.busy === 2 ? 384 : this.busy === 1 ? 4096 : Infinity
-    return Math.min(this.settings.limitKB || Infinity, auto)
+    return Math.min(this.settings.limitKB || Infinity, this.stalling ? 384 : Infinity)
   }
   status() {
+    const rate = this.rate
     return {
       active: this.active,
       waiting: this.gates.size,
-      rateKB: Number.isFinite(this.rate) ? this.rate : 0,
+      rateKB: Number.isFinite(rate) ? rate : 0,
+      autoLimited: rate < (this.settings.limitKB || Infinity),
       capacity: this.concurrent,
     }
   }

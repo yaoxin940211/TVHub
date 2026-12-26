@@ -36,6 +36,8 @@ npm start
 
 `npm start` 会检查类型、构建前端并启动服务。在 Windows 上也可以双击根目录的 `start.cmd`。首次登录方式与便携版相同。
 
+Windows 源码版可运行 `.\restart.cmd` 重启本目录的计划任务或手动启动的服务。用 `.\restart.cmd --check` 只检查配置，详见[启动与重启说明](docs/guide.md)。
+
 - **Windows x64**　首次启动会从 [GyanD 的 GitHub 发布页](https://github.com/GyanD/codexffmpeg/releases/tag/8.0.1) 下载约 101 MiB 的 Essentials 压缩包，校验 SHA-256 后将 FFmpeg 和 FFprobe 安装到项目的 `runtime/`。后续启动会校验并复用这两个文件，缺失或版本不符时自动重新下载。无需修改系统 PATH。
 - **无法连接 GitHub 时**　可在其他电脑上下载同一版本的 `ffmpeg-8.0.1-essentials_build.zip`，将其中 `bin/` 下的 `ffmpeg.exe` 和 `ffprobe.exe` 放入 `runtime/` 后重试。
 - **其他平台**　请自行安装 FFmpeg 和 FFprobe，确保终端能执行 `ffmpeg -version` 和 `ffprobe -version`。
