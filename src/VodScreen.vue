@@ -11,6 +11,7 @@ import {
   LoaderCircle,
 } from '@lucide/vue'
 import VideoPreview from './VideoPreview.vue'
+import { controlTimeout, playerScreen } from './player-screen'
 import { position } from './vod-client'
 
 const props = defineProps<{ video?: HTMLVideoElement; speed: number; path: string }>()
@@ -33,11 +34,13 @@ const ahead = computed(() =>
   ),
 )
 const percent = (s: number) => (duration.value ? Math.min(100, (s * 100) / duration.value) + '%' : '0%')
-const expanded = ref(false),
-  idle = ref(false),
+const { expanded, landscape, leave, fullscreenChanged } = playerScreen(() => screenEl.value)
+const idle = ref(false),
   waiting = ref(false)
-let timer = 0,
-  seekTimer = 0
+let seekTimer = 0
+const controls = controlTimeout(() => {
+  idle.value = true
+})
 const hover = ref<number>()
 function showPreview(e: PointerEvent) {
   if (!duration.value || e.pointerType !== 'mouse' || (expanded.value && !document.fullscreenElement)) return
@@ -57,10 +60,7 @@ function skip(delta: number) {
 }
 function reveal() {
   idle.value = false
-  clearTimeout(timer)
-  timer = window.setTimeout(() => {
-    idle.value = true
-  }, 3000)
+  controls.reset()
 }
 watch(
   () => props.video,
@@ -151,45 +151,7 @@ async function picture() {
     reveal()
   }
 }
-let locked = false
-function unlock() {
-  if (locked) {
-    screen.orientation?.unlock?.()
-    locked = false
-  }
-}
-function leave() {
-  expanded.value = false
-  unlock()
-  if (document.fullscreenElement && document.fullscreenElement === screenEl.value)
-    void document.exitFullscreen().catch(() => {})
-  reveal()
-}
-async function landscape() {
-  if (expanded.value) return leave()
-  const el = screenEl.value
-  if (!el) return
-  expanded.value = true
-  reveal()
-  // The rotated stage is also usable on phones without fullscreen/lock support.
-  try {
-    await el.requestFullscreen()
-    if (!expanded.value || document.fullscreenElement !== el) return
-    const orientation = screen.orientation as ScreenOrientation & {
-      lock?: (mode: 'landscape') => Promise<void>
-    }
-    if (orientation?.lock) {
-      await orientation.lock('landscape')
-      locked = true
-      if (!expanded.value) unlock()
-    }
-  } catch {
-    /* fall back to the viewport */
-  }
-}
-function fullscreenChanged() {
-  if (expanded.value && !document.fullscreenElement) leave()
-}
+watch(expanded, reveal)
 function key(e: KeyboardEvent) {
   if (e.key === 'Escape' && expanded.value) {
     leave()
@@ -216,7 +178,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', key)
   if (expanded.value) leave()
   clearTimeout(seekTimer)
-  clearTimeout(timer)
+  controls.cancel()
 })
 </script>
 <template>
@@ -230,7 +192,7 @@ onBeforeUnmount(() => {
   >
     <div class="stage">
       <slot />
-      <div class="hit" @click="idle && !paused ? reveal() : toggle()" @dblclick.prevent="landscape"></div>
+      <div class="hit" @click="idle && !paused ? reveal() : toggle()" @dblclick.prevent="landscape()"></div>
       <LoaderCircle v-if="waiting" class="spin loading" :size="34" />
       <div class="controls" @pointerdown="reveal">
         <div class="timeline" @pointermove="showPreview" @pointerleave="hover = undefined">
@@ -308,7 +270,7 @@ onBeforeUnmount(() => {
             class="wide"
             :title="expanded ? '退出横屏' : '横屏全屏'"
             :aria-pressed="expanded"
-            @click="landscape"
+            @click="landscape()"
           >
             <component :is="expanded ? Minimize : Maximize" :size="18" />{{ expanded ? '退出横屏' : '横屏' }}
           </button>
@@ -355,6 +317,9 @@ onBeforeUnmount(() => {
 .tools,
 .timeline {
   pointer-events: auto;
+}
+.expanded.idle:not(:has(:focus-visible)) .hit {
+  cursor: none;
 }
 .idle:not(:has(:focus-visible)) .controls {
   opacity: 0;
@@ -457,33 +422,11 @@ onBeforeUnmount(() => {
 .space {
   flex: 1;
 }
-.expanded {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  height: 100dvh;
-  aspect-ratio: auto;
-  border-radius: 0;
-  z-index: 10000;
-}
-:global(body:has(.vod-screen.expanded)) {
-  overflow: hidden;
-}
 .expanded .controls {
   padding-bottom: max(10px, env(safe-area-inset-bottom));
   padding-inline: max(20px, env(safe-area-inset-left), env(safe-area-inset-right));
 }
 @media (orientation: portrait) {
-  .expanded .stage {
-    width: 100vh;
-    width: 100dvh;
-    height: 100vw;
-    height: 100dvw;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%) rotate(90deg);
-  }
   .expanded .controls {
     padding-inline: max(20px, env(safe-area-inset-top), env(safe-area-inset-bottom));
   }

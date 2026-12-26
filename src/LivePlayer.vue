@@ -10,6 +10,7 @@ import {
 } from './playback-client'
 import { labelQuality } from './quality'
 import { read, save } from './vod-client'
+import { controlTimeout, playerScreen } from './player-screen'
 import { Settings2, X } from '@lucide/vue'
 import Artplayer from 'artplayer'
 import Hls from 'hls.js'
@@ -18,6 +19,61 @@ import { type Channel, good } from './client'
 const props = defineProps<{ channel: Channel }>()
 const emit = defineEmits<{ playing: [name: string] }>()
 const canvas = ref<HTMLDivElement>()
+const screenEl = ref<HTMLDivElement>()
+const { expanded, landscape, leave, fullscreenChanged } = playerScreen(() => screenEl.value)
+const mobile = Artplayer.utils.isMobile || matchMedia('(pointer: coarse)').matches
+
+function setupFullscreen(player: Artplayer) {
+  if (mobile) {
+    // Keep the video inline so the controls rotate with it on portrait-locked phones.
+    const web = player.controls.add({
+      name: 'fullscreenWeb',
+      position: 'right',
+      index: 60,
+      html: player.icons.fullscreenWebOn,
+      tooltip: '网页全屏',
+      click: () => void landscape(true),
+    })
+    const full = player.controls.add({
+      name: 'fullscreen',
+      position: 'right',
+      index: 70,
+      click: () => void landscape(),
+    })
+    const stop = watch(
+      expanded,
+      (on) => {
+        if (web) web.style.display = on ? 'none' : ''
+        if (full) {
+          full.replaceChildren(on ? player.icons.fullscreenOff : player.icons.fullscreenOn)
+          full.title = on ? '退出全屏' : '全屏'
+        }
+        player.controls.show = true
+      },
+      { immediate: true },
+    )
+    player.on('destroy', stop)
+    return
+  }
+
+  // Artplayer can retain the button's hover state after the player changes size.
+  const controls = controlTimeout(() => {
+    if (player.playing && !player.setting.show && !player.isInput) player.controls.show = false
+  })
+  function reveal() {
+    player.controls.show = true
+  }
+  function scheduleHide() {
+    if (player.controls.show && (player.fullscreen || player.fullscreenWeb)) controls.reset()
+    else controls.cancel()
+  }
+  player.on('fullscreen', reveal)
+  player.on('fullscreenWeb', reveal)
+  player.on('control', scheduleHide)
+  player.on('video:playing', scheduleHide)
+  player.on('destroy', controls.cancel)
+}
+
 const current = ref(0),
   message = ref(''),
   failed = ref(false),
@@ -100,6 +156,7 @@ function dispose(keepPlayer = false) {
         art.video.load()
       }
     } else {
+      if (expanded.value) leave()
       art.destroy()
       art = undefined
     }
@@ -273,8 +330,8 @@ async function start(id?: number, automatic = false) {
     autoplay: false,
     playsInline: true,
     pip: true,
-    fullscreen: true,
-    fullscreenWeb: true,
+    fullscreen: !mobile,
+    fullscreenWeb: !mobile,
     hotkey: false,
     autoSize: false,
     mutex: false,
@@ -284,6 +341,7 @@ async function start(id?: number, automatic = false) {
       },
     },
   })
+  setupFullscreen(art)
 }
 onMounted(() => start())
 watch(
@@ -299,9 +357,9 @@ function toggle() {
 defineExpose({ toggle, start })
 </script>
 <template>
-  <div class="screen">
-    <div ref="canvas" class="canvas"></div>
-    <div class="onair" v-if="started"><i></i>直播中</div>
+  <div ref="screenEl" class="screen" :class="{ expanded }" @fullscreenchange="fullscreenChanged">
+    <div ref="canvas" class="canvas stage"></div>
+    <div class="onair" v-if="started && !expanded"><i></i>直播中</div>
     <div class="connecting" v-if="message">
       <Radio v-if="failed" :size="42" /><LoaderCircle v-else class="spin" :size="32" />
       {{ message }}
