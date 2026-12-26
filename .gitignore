@@ -1,0 +1,36 @@
+# Dependencies and generated files
+node_modules/
+dist/
+release/
+coverage/
+*.tsbuildinfo
+*.zip
+*.zip.sha256
+
+# Local accounts, subscriptions, databases and media
+data/
+downloads/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+initial-admin.txt
+initial-viewer.txt
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+
+# Local checks, logs and editor metadata
+.check/
+.playwright-cli/
+*.log
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,335 @@
+import { rm } from 'node:fs/promises'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import express from 'express'
+import { Response } from 'undici'
+import { parseGuide } from '../src/parse.ts'
+import { playlistSeconds } from '../src/media.ts'
+test('从点播清单提取时长，不把滚动的直播窗口当作总时长', () => {
+  const body = '#EXTM3U\n#EXTINF:3.5,\na.ts\n#EXTINF:4,\nb.ts\n'
+  assert.equal(playlistSeconds(body), 0)
+  assert.equal(playlistSeconds(body + '#EXT-X-ENDLIST'), 7.5)
+})
+import { storePage } from '../src/vod.ts'
+
+test('局域网订阅和跨客户端播放', async (t) => {
+  const cwd = process.cwd()
+  const tmp = mkdtempSync(join(tmpdir(), 'tvhub-client-'))
+  process.chdir(tmp)
+  const { db, resolveStream } = await import('../src/library.ts')
+  const { installAuth } = await import('../src/auth.ts')
+  const { installViewers } = await import('../src/viewers.ts')
+  const { installEmby } = await import('../src/emby.ts')
+  const { installIptv, liveUrls } = await import('../src/iptv.ts')
+  const { installMedia } = await import('../src/media.ts')
+  const { resolveVod, installVod } = await import('../src/vod-api.ts')
+  const { installPlayback } = await import('../src/playback-api.ts')
+  const { VideoCache } = await import('../src/video-cache.ts')
+  const { runtimeSnapshot, history } = await import('../src/runtime.ts')
+  const cache = new VideoCache()
+  await cache.ready
+  const app = express()
+  installPlayback(app, cache)
+  installAuth(app)
+  const serverId = installViewers(app)
+  installVod(app)
+  installIptv(app)
+  const upstream: string[] = []
+  const ts = Buffer.alloc(188, 0)
+  ts.set([0x47, 0x41, 0, 0x10])
+  installEmby(
+    app,
+    serverId,
+    installMedia(app, resolveStream, resolveVod, liveUrls, async (url) => {
+      upstream.push(url)
+      const body = url.endsWith('.ts')
+        ? ts
+        : '#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nseg.ts\n#EXT-X-ENDLIST'
+      return Object.defineProperty(new Response(body), 'url', { value: url })
+    }),
+  )
+  const server = app.listen(0, '127.0.0.1')
+  t.after(async () => {
+    server.close()
+    db.close()
+    process.chdir(cwd)
+    await rm(tmp, { force: true, recursive: true, maxRetries: 8, retryDelay: 125 })
+  })
+  await once(server, 'listening')
+  const addr = server.address()
+  assert(addr && typeof addr !== 'string')
+  const base = 'http://127.0.0.1:' + addr.port
+  const password = (type: string) =>
+    readFileSync('data/initial-' + type + '.txt', 'utf8')
+      .split('\n')[1]
+      .split(' ')[1]
+  const call = (path: string, body?: object, token = '', cookie = '') =>
+    fetch(base + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'X-TVHub': '1', 'X-Emby-Token': token, 'Content-Type': 'application/json', cookie },
+      body: body && JSON.stringify(body),
+    })
+  const login = async (name = 'home', pw = password('viewer')) => {
+    const r = await call('/emby/users/authenticatebyname', { Username: name, Pw: pw })
+    assert.equal(r.status, 200)
+    return r.json()
+  }
+  await t.test('M3U 按名称合并，过滤失效源，节目单与订阅 ID 对齐', async () => {
+    db.exec(`INSERT INTO streams(url,height,codec,elapsed) VALUES('https://example.org/a.m3u8',720,'h264',120),('https://example.org/b.m3u8',1080,'h264',140),('https://example.org/c.m3u8',null,null,null);
+ INSERT INTO entries VALUES(1,1,'A&B','地方','A'),(1,2,'A&B','地方','A'),(1,3,'失效频道','地方','C')`)
+    const now = Math.floor(Date.now() / 1000) * 1000
+    db.prepare('insert into programs values(4,?,?,?,?,?)').run('A', 'A&B', now, now + 900000, '节目 <A> & B')
+    const sub = await (await call('/live.m3u')).text()
+    const id = sub.match(/tvg-id="([^"]+)"/)![1]
+    assert.equal(sub.split('#EXTINF:').length, 2)
+    assert(sub.includes(base + '/live/' + id + '.m3u8'))
+    assert(!sub.includes('example.org'))
+    assert.equal(liveUrls(id)[0], 'https://example.org/b.m3u8')
+    assert((await (await call('/live.m3u?all=1')).text()).includes('失效频道'))
+    const epg = parseGuide(await (await call('/epg.xml')).text())
+    assert.deepEqual(epg, [{ id, name: 'A&B', start: now, end: now + 900000, title: '节目 <A> & B' }])
+  })
+  await t.test('播放器心跳恢复过期会话，不重复计算首帧或把中断算作启动失败', async () => {
+    const event = (kind: string) =>
+      call('/api/playback/event', {
+        id: '7a2ee4d413c4d287',
+        path: '/media/2.m3u8',
+        kind,
+        height: 1080,
+        buffer: 5,
+        first: 650,
+      })
+    assert.equal((await event('playing')).status, 200)
+    await event('pause')
+    assert.equal((await runtimeSnapshot()).devices[0].state, '已暂停')
+    await event('stop')
+    assert.equal((await runtimeSnapshot()).devices.length, 0)
+    await event('tick')
+    const device = (await runtimeSnapshot()).devices[0]
+    assert.equal(device.state, '播放中')
+    assert.equal(device.name, 'A&B')
+    await event('interruption')
+    assert.equal((await runtimeSnapshot()).devices.length, 0)
+    const h = history('l2')
+    assert.equal(h?.plays, 1)
+    assert.equal(h?.interruptions, 1)
+    assert.equal(h?.failures, 0)
+    assert.equal(h?.firstMs, 650)
+  })
+  const sample = {
+    vod_id: 1,
+    vod_name: '测试剧',
+    vod_actor: '甲,乙,甲',
+    vod_director: '丙',
+    vod_class: '剧情,剧情,悬疑',
+    type_name: '国产剧',
+    vod_play_url: '第1集$https://example.org/e1.m3u8#第2集$https://example.org/e2.m3u8',
+  }
+  storePage(
+    db,
+    5,
+    [
+      sample,
+      {
+        ...sample,
+        vod_id: 2,
+        vod_name: '测试电影',
+        type_name: '剧情片',
+        vod_play_url: '正片$https://example.org/m.mp4',
+      },
+    ],
+    'https://example.org/',
+  )
+  storePage(
+    db,
+    6,
+    [
+      { ...sample, vod_play_url: 'EP02$https://example.org/other.m3u8' },
+      {
+        ...sample,
+        vod_id: 2,
+        vod_name: '测试电影',
+        type_name: '剧情片',
+        vod_pic: 'https://example.org/poster.jpg',
+        vod_play_url: '正片$https://example.org/second.mp4',
+      },
+    ],
+    'https://example.org/',
+  )
+  await t.test('点播首页精选按影片去重，允许从其他线路取海报，筛选页不返回轮播列表', async () => {
+    const home = await (await call('/api/vod')).json()
+    assert.equal(home.featuredMovies.length, 1)
+    assert.equal(home.featuredMovies[0].name, '测试电影')
+    assert.equal(home.featuredMovies[0].sources, 2)
+    const search = await (await call('/api/vod?q=没有匹配的片名&page=2')).json()
+    assert.equal(search.total, 0)
+    assert.deepEqual(search.featuredMovies, home.featuredMovies)
+    for (const query of ['category=电影', 'page=2', 'ids=none']) {
+      const filtered = await (await call('/api/vod?' + query)).json()
+      assert.equal(filtered.featuredMovies, undefined)
+    }
+  })
+  const a = await login(),
+    b = await login()
+  const admin = await call('/api/admin/login', { username: 'admin', password: password('admin') })
+  const cookie = admin.headers.get('set-cookie')!.split(';')[0]
+  const account = (p: object) => call('/api/admin/viewers', p, '', cookie)
+  const prefix = '/emby/Users/' + a.User.Id + '/Items'
+  await t.test('Infuse 登录后可按视图 ID 匹配虚拟媒体库，两种路径均需观看账号', async () => {
+    const headers = { 'X-Emby-Authorization': 'Emby Client="Infuse", Token="' + a.AccessToken + '"' }
+    const views = await (await fetch(base + '/Users/' + a.User.Id + '/Views', { headers })).json()
+    assert.equal(views.Items.length, 6)
+    for (const path of ['/Library/VirtualFolders', '/emby/Library/VirtualFolders']) {
+      assert.equal((await fetch(base + path)).status, 401)
+      const response = await fetch(base + path, { headers })
+      assert.equal(response.status, 200)
+      const folders = await response.json()
+      assert(Array.isArray(folders))
+      assert.equal(folders.length, views.Items.length)
+      for (const [i, folder] of folders.entries()) {
+        const view = views.Items[i]
+        assert.equal(folder.Id, view.Id)
+        assert.equal(folder.ItemId, view.Id)
+        assert.equal(folder.Name, view.Name)
+        assert.equal(folder.CollectionType, view.CollectionType)
+        assert.deepEqual(folder.Locations, [])
+      }
+    }
+  })
+  await t.test('登录与角色隔离，Emby 兼容两种前缀和令牌格式', async () => {
+    assert.equal((await call('/Items')).status, 401)
+    assert.equal((await call('/api/admin/viewers', { action: 'add' }, a.AccessToken)).status, 401)
+    assert.equal(
+      (await call('/Users/AuthenticateByName', { Username: 'admin', Pw: password('admin') })).status,
+      401,
+    )
+    assert.equal((await (await call('/System/Info/Public')).json()).Id, serverId)
+    assert.equal(
+      (await (await call('/Users/' + a.User.Id + '/Views?api_key=' + b.AccessToken)).json()).Items.length,
+      6,
+    )
+    assert.equal(
+      (
+        await fetch(base + '/emby/Users/Me', {
+          headers: { Authorization: 'Emby Token="' + a.AccessToken + '"' },
+        })
+      ).status,
+      200,
+    )
+    assert.notEqual(a.AccessToken, b.AccessToken)
+    assert.equal((await account({ action: 'add', name: 'guest', password: 'test-pass-123' })).status, 200)
+  })
+  const other = await login('guest', 'test-pass-123')
+  await t.test('VidHub 电影详情展示默认文件，保留全部播放选项', async () => {
+    const headers = { 'X-Emby-Token': a.AccessToken, 'User-Agent': 'VidHub' }
+    const get = async (path: string) => (await fetch(base + path, { headers })).json()
+    const movies = await get(prefix + '?IncludeItemTypes=Movie')
+    const id = movies.Items[0].Id
+    assert.equal((await get(prefix + '/' + id)).MediaSources.length, 1)
+    assert.equal((await get('/emby/Items/' + id + '/PlaybackInfo')).MediaSources.length, 2)
+    assert.equal(
+      (await (await call(prefix + '/' + id, undefined, a.AccessToken)).json()).MediaSources.length,
+      2,
+    )
+  })
+  await t.test('VidHub 剧集详情提供不重复的演职员和类型标识', async () => {
+    const shows = await (await call(prefix + '?IncludeItemTypes=Series', undefined, a.AccessToken)).json()
+    const r = await fetch(base + prefix + '/' + shows.Items[0].Id, {
+      headers: { 'X-Emby-Token': a.AccessToken, 'User-Agent': 'VidHub' },
+    })
+    const data = await r.json()
+    assert.equal(data.People.length, 3)
+    assert.equal(data.GenreItems.length, 2)
+    for (const rows of [data.People, data.GenreItems]) {
+      assert.equal(new Set(rows.map((s: any) => s.Id)).size, rows.length)
+      assert(rows.every((s: any) => s.Name && s.Id))
+    }
+  })
+  await t.test('Infuse 无后缀 stream 返回可定位的 TS，指定 HLS 时仍可读取清单', async () => {
+    const headers = { 'X-Emby-Authorization': 'Emby Client="Infuse", Token="' + a.AccessToken + '"' }
+    const get = async (path: string) => (await fetch(base + path, { headers })).json()
+    const shows = await get(prefix + '?IncludeItemTypes=Series')
+    const episodes = await get('/Shows/' + shows.Items[0].Id + '/Episodes')
+    const id = episodes.Items[1].Id
+    const info = await get('/Items/' + id + '/PlaybackInfo?UserId=' + a.User.Id)
+    const selected = info.MediaSources[1]
+    const path = '/Videos/' + id + '/stream?MediaSourceId=' + selected.Id
+    assert.equal((await fetch(base + path)).status, 401)
+    const read = async (Range: string) => fetch(base + path, { headers: { ...headers, Range } })
+    const direct = await read('bytes=0-187')
+    assert.equal(direct.status, 206)
+    assert.equal(direct.headers.get('content-type'), 'video/mp2t')
+    assert.deepEqual(Buffer.from(await direct.arrayBuffer()), ts)
+    const size = Number(direct.headers.get('content-range')!.split('/')[1])
+    const tail = await read('bytes=-12')
+    assert.equal(tail.headers.get('content-range'), `bytes ${size - 12}-${size - 1}/${size}`)
+    assert.equal((await tail.arrayBuffer()).byteLength, 12)
+    assert.equal((await read('bytes=' + size + '-')).status, 416)
+    assert.deepEqual(upstream, ['https://example.org/other.m3u8', 'https://example.org/seg.ts'])
+    upstream.length = 0
+    const r = await fetch(base + path.replace('/stream?', '/stream.m3u8?'), {
+      headers: { ...headers, Range: 'bytes=0-' },
+    })
+    assert.equal(r.status, 206)
+    assert.match(r.headers.get('content-type')!, /mpegurl/)
+    const segment = (await r.text()).split('\n').find((line) => line.startsWith('/media/'))
+    assert(segment)
+    assert.deepEqual(Buffer.from(await (await fetch(new URL(segment, r.url))).arrayBuffer()), ts)
+    assert.deepEqual(upstream, ['https://example.org/other.m3u8', 'https://example.org/seg.ts'])
+  })
+  await t.test('剧集多源、播放回报、用户隔离、Web 续播及完播清理', async () => {
+    const get = async (path: string, token = a.AccessToken) => (await call(path, undefined, token)).json()
+    const s = await get(prefix + '?IncludeItemTypes=Series&SearchTerm=' + encodeURIComponent('测试'))
+    assert.equal(s.TotalRecordCount, 1)
+    const episodes = await get('/Shows/' + s.Items[0].Id + '/Episodes')
+    assert.equal(episodes.Items.length, 2)
+    const id = episodes.Items[1].Id
+    const play = await (
+      await call('/emby/Items/' + id + '/PlaybackInfo', { UserId: a.User.Id }, a.AccessToken)
+    ).json()
+    assert.equal(play.MediaSources.length, 2)
+    assert(play.MediaSources.every((l: any) => l.Path.startsWith(base + '/media/')))
+    const body = {
+      ItemId: id,
+      MediaSourceId: play.MediaSources[1].Id,
+      PositionTicks: 123000000,
+      RunTimeTicks: 6000000000,
+    }
+    assert.equal((await call('/Sessions/Playing/Progress', body, a.AccessToken)).status, 204)
+    assert.equal(
+      (await get(prefix + '/Resume', b.AccessToken)).Items[0].UserData.PlaybackPositionTicks,
+      body.PositionTicks,
+    )
+    assert.equal((await call(prefix + '/Resume', undefined, other.AccessToken)).status, 403)
+    assert.equal((await get('/Items/Resume', other.AccessToken)).TotalRecordCount, 0)
+    const web = (await call('/api/viewer/login', { username: 'home', password: password('viewer') })).headers
+      .get('set-cookie')!
+      .split(';')[0]
+    const h = await (await call('/api/viewer/history', undefined, '', web)).json()
+    const film = id.slice(0, 24)
+    assert.equal(h.history[film].time, 12.3)
+    assert.equal(h.history[film].episode, 'n2')
+    assert.equal(
+      (await call('/api/viewer/progress', { ...h.history[film], film, time: 80, viewer: a.User.Id }, '', web))
+        .status,
+      204,
+    )
+    assert.equal((await get(prefix + '/' + id)).UserData.PlaybackPositionTicks, 800000000)
+    await call('/Sessions/Playing/Stopped', { ...body, PlayedToEnd: true }, b.AccessToken)
+    assert.equal((await get(prefix + '/Resume')).TotalRecordCount, 0)
+    assert.equal((await get(prefix + '/' + id)).UserData.Played, true)
+  })
+  await t.test('重置密码和删除账号即时撤销会话', async () => {
+    await account({ action: 'reset', id: a.User.Id, password: 'new-pass-123' })
+    assert.equal((await call('/Users/Me', undefined, a.AccessToken)).status, 401)
+    assert.equal((await call('/Users/Me', undefined, b.AccessToken)).status, 401)
+    const fresh = await login('home', 'new-pass-123')
+    await account({ action: 'delete', id: fresh.User.Id })
+    assert.equal((await call('/Users/Me', undefined, fresh.AccessToken)).status, 401)
+    assert.equal(db.prepare('select count(*) n from viewer_progress').get()?.n, 0)
+  })
+})

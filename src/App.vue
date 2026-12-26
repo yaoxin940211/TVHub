@@ -1,0 +1,364 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  TvMinimalPlay,
+  Clapperboard,
+  Heart,
+  History,
+  Settings,
+  Search,
+  SlidersHorizontal,
+  CalendarDays,
+  ChevronRight,
+  ChevronLeft,
+  X,
+  Radio,
+  SignalZero,
+} from '@lucide/vue'
+import {
+  now,
+  state,
+  channels,
+  available,
+  offline,
+  refresh,
+  full,
+  time,
+  logo,
+  type Program,
+  type Channel,
+} from './client'
+const Admin = defineAsyncComponent(() => import('./Admin.vue'))
+const Vod = defineAsyncComponent(() => import('./Vod.vue'))
+const isVod = /^\/vod\/?$/.test(location.pathname)
+const gotoVod = () => {
+  location.href = '/vod'
+}
+const Player = defineAsyncComponent(() => import('./LivePlayer.vue'))
+const isAdmin = /^\/admin\/?$/.test(location.pathname)
+const view = ref(0),
+  category = ref('全部'),
+  query = ref(''),
+  selected = ref(''),
+  onlyGood = ref(true)
+const player = ref(),
+  guide = ref<Program[]>([]),
+  expanded = ref(false)
+const read = (key: string): string[] => JSON.parse(localStorage.getItem(key) || '[]')
+const favorites = ref(read('favorites')),
+  history = ref(read('recent'))
+const active = computed(() => channels.value.find((c) => c.name === selected.value))
+const brokenLogos = ref(new Set<string>())
+function stationLogo(c: Channel) {
+  const src = logo(c.name) || c.lines.find((l) => l.logo)?.logo || ''
+  return brokenLogos.value.has(src) ? '' : src
+}
+const ready = computed(() => channels.value.filter(available))
+const tabs = ['全部', '央视', '卫视', '地方', '国际', '其他']
+const shown = computed(() => {
+  const q = query.value.toLowerCase().replaceAll('-', '').trim()
+  const names = view.value === 1 ? favorites.value : view.value === 2 ? history.value : null
+  const filtered = channels.value.filter(
+    (c) =>
+      (names
+        ? names.includes(c.name)
+        : !onlyGood.value || !ready.value.length || available(c) || c.name === selected.value) &&
+      (c.category === category.value || category.value === '全部') &&
+      (full(c.name) + ' ' + (c.program?.title || '')).toLowerCase().replaceAll('-', '').includes(q),
+  )
+  if (names) filtered.sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name))
+  return filtered
+})
+const nav = ['电视直播', '我的收藏', '最近观看']
+function changeView(i: number) {
+  if (isVod) {
+    location.href = i ? '/vod?view=' + i : '/'
+    return
+  }
+  if (isAdmin) {
+    location.href = '/?view=' + i
+    return
+  }
+  view.value = i
+  category.value = '全部'
+  query.value = ''
+}
+function save(name: string) {
+  history.value = [name, ...history.value.filter((n) => n !== name)].slice(0, 50)
+  localStorage.setItem('recent', JSON.stringify(history.value))
+}
+function favorite(name: string) {
+  const list = favorites.value
+  if (list.includes(name)) list.splice(list.indexOf(name), 1)
+  else list.unshift(name)
+  localStorage.setItem('favorites', JSON.stringify(list))
+}
+function switchBy(n: number) {
+  const list = shown.value
+  if (!list.length) return
+  const i = list.findIndex((c) => c.name === selected.value)
+  selected.value = list[i < 0 ? 0 : (i + n + list.length) % list.length].name
+  requestAnimationFrame(() =>
+    document.querySelector('.station.selected')?.scrollIntoView({ block: 'nearest' }),
+  )
+}
+function tune(c: Channel) {
+  if (selected.value === c.name) player.value?.start()
+  else selected.value = c.name
+}
+function keydown(e: KeyboardEvent) {
+  if (isAdmin || isVod || expanded.value || /INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName))
+    return
+  if (e.key === ' ' && (e.target as HTMLElement).tagName === 'BUTTON') return
+  if (['ArrowDown', 'ArrowUp', ' '].includes(e.key)) {
+    e.preventDefault()
+    if (e.key === ' ') player.value?.toggle()
+    else switchBy(e.key === 'ArrowDown' ? 1 : -1)
+  }
+}
+let timer = 0,
+  tick = 0
+async function getGuide() {
+  const name = selected.value
+  if (name) {
+    try {
+      const data = await (await fetch('/api/guide?name=' + encodeURIComponent(name))).json()
+      if (selected.value === name) guide.value = data
+    } catch {}
+  }
+}
+watch(selected, () => {
+  guide.value = []
+  expanded.value = false
+  void getGuide()
+  requestAnimationFrame(() => {
+    const item = document.querySelector<HTMLElement>('.station.selected')
+    if (!item) return
+    const list = item.parentElement!
+    const y = item.getBoundingClientRect().top - list.getBoundingClientRect().top
+    if (y < 0 || y + item.offsetHeight > list.clientHeight) list.scrollTop += y - list.clientHeight / 3
+  })
+})
+watch(channels, () => {
+  if (isAdmin || active.value) return
+  const first = [history.value[0], '湖南卫视', '广州综合', 'CCTV-13', '浙江卫视', 'CCTV-9'].find((n, i) =>
+    ready.value.some((c) => c.name === n && (!i || c.lines[0].elapsed < 2500)),
+  )
+  selected.value =
+    first || ready.value[0]?.name || (!state.value.pending ? channels.value[0]?.name : '') || ''
+})
+watch(
+  () =>
+    channels.value
+      .filter((c) => c.lines[0]?.recheckAt !== undefined && favorites.value.includes(c.name))
+      .flatMap((c) => c.lines.map((l) => l.id))
+      .slice(0, 150)
+      .join(','),
+  (ids) => {
+    if (ids)
+      void fetch('/api/playback/favorite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-TVHub': '1' },
+        body: JSON.stringify({ ids: ids.split(',').map(Number) }),
+      }).catch(() => {})
+  },
+)
+const upcoming = computed(() => guide.value.filter((p) => p.end > now.value).slice(0, 3))
+const today = computed(() => {
+  const d = new Date(now.value)
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 星期${'日一二三四五六'[d.getDay()]}`
+})
+function updateClock() {
+  clearTimeout(tick)
+  now.value = Date.now()
+  tick = window.setTimeout(updateClock, 10000 - (now.value % 10000))
+}
+onMounted(() => {
+  if (!isAdmin) view.value = Number(new URLSearchParams(location.search).get('view')) || 0
+  updateClock()
+  document.addEventListener('visibilitychange', updateClock)
+  if (isVod) return
+  const poll = async () => {
+    await refresh()
+    if (!isAdmin && (!guide.value.length || guide.value.at(-1)!.end < now.value || !state.value.pending))
+      void getGuide()
+    timer = window.setTimeout(poll, state.value.pending || state.value.updating.length ? 5000 : 30000)
+  }
+  void poll()
+  window.addEventListener('keydown', keydown)
+})
+onUnmounted(() => {
+  clearTimeout(timer)
+  clearTimeout(tick)
+  document.removeEventListener('visibilitychange', updateClock)
+  window.removeEventListener('keydown', keydown)
+})
+</script>
+<template>
+  <header>
+    <div class="bar">
+      <a class="brand" href="/"><img src="/tv.svg" alt="" />TV<span>Hub</span></a>
+      <nav>
+        <button :class="{ current: !isVod && !isAdmin && view === 0 }" @click="changeView(0)">
+          <TvMinimalPlay :size="18" />电视直播
+        </button>
+        <button :class="{ current: isVod && !view }" @click="gotoVod">
+          <Clapperboard :size="18" />影视点播
+        </button>
+        <button
+          v-for="(label, i) in nav.slice(1)"
+          :key="i"
+          @click="changeView(i + 1)"
+          :class="{ current: view === i + 1 && !isAdmin }"
+        >
+          <component :is="[Heart, History][i]" :size="18" />{{ label }}
+        </button>
+      </nav>
+      <div class="right">
+        <div class="clock">
+          {{ today }} <strong>{{ time(now) }}</strong>
+        </div>
+        <a href="/admin" :class="{ current: isAdmin }" aria-label="管理后台"
+          ><Settings :size="18" /><span>管理后台</span></a
+        >
+      </div>
+    </div>
+  </header>
+  <p class="alert" v-if="offline">无法连接 TVHub，正在重试…</p>
+  <Admin v-if="isAdmin" />
+  <Vod v-else-if="isVod" :view="view" />
+  <main class="watch" v-else>
+    <aside>
+      <div class="filters">
+        <div class="row">
+          <h2>
+            {{ view ? nav[view] : '频道列表' }} <small>{{ shown.length }}</small>
+          </h2>
+          <button
+            v-if="!view"
+            class="filter"
+            :class="{ teal: onlyGood }"
+            @click="onlyGood = !onlyGood"
+            :aria-pressed="onlyGood"
+            title="切换可用频道和所有频道"
+          >
+            <SlidersHorizontal :size="15" />{{ onlyGood ? '仅可用' : '显示全部' }}
+          </button>
+        </div>
+        <div class="search">
+          <Search :size="17" /><input
+            v-model="query"
+            placeholder="搜索频道或节目"
+            aria-label="搜索频道或节目"
+          /><button v-if="query" @click="query = ''"><X :size="16" /></button>
+        </div>
+        <div class="categories">
+          <button
+            v-for="tab in tabs"
+            :key="tab"
+            @click="category = tab"
+            :class="{ chosen: category === tab }"
+          >
+            {{ tab }}
+          </button>
+        </div>
+      </div>
+      <div class="stations">
+        <button
+          v-for="c in shown"
+          :key="c.name"
+          class="station"
+          :class="{ selected: c.name === selected }"
+          @click="tune(c)"
+        >
+          <span class="logo"
+            ><img
+              v-if="stationLogo(c)"
+              :src="stationLogo(c)"
+              @error="brokenLogos.add(stationLogo(c))"
+              loading="lazy"
+              alt="" /><Radio v-else :size="24"
+          /></span>
+          <span class="detail"
+            ><strong>{{ full(c.name) }}</strong
+            ><span>{{
+              c.program?.title || (available(c) ? c.category + '频道' : '暂无节目信息')
+            }}</span></span
+          >
+          <span class="levels" v-if="selected === c.name"><i></i><i></i><i></i><i></i></span>
+          <SignalZero v-else-if="!available(c)" :size="15" />
+          <Heart v-else-if="favorites.includes(c.name)" fill="currentColor" :size="14" />
+        </button>
+        <p class="empty" v-if="!shown.length">
+          {{
+            !channels.length && state.updating.length
+              ? '正在同步频道…'
+              : view === 1
+                ? '暂无匹配的收藏'
+                : view === 2
+                  ? '暂无匹配的观看记录'
+                  : '暂无匹配频道'
+          }}
+        </p>
+      </div>
+    </aside>
+    <section v-if="active" class="viewer">
+      <Player ref="player" :channel="active" @playing="save" />
+      <div class="meta">
+        <h1>{{ full(active.name) }}</h1>
+        <button
+          class="heart"
+          :class="{ teal: favorites.includes(active.name) }"
+          @click="favorite(active.name)"
+          :title="favorites.includes(active.name) ? '取消收藏' : '收藏频道'"
+        >
+          <Heart :size="20" :fill="favorites.includes(active.name) ? 'currentColor' : 'none'" />
+        </button>
+        <div class="skip">
+          <button title="上一频道" @click="switchBy(-1)"><ChevronLeft :size="18" /></button
+          ><button title="下一频道" @click="switchBy(1)"><ChevronRight :size="18" /></button>
+        </div>
+      </div>
+      <section class="guide">
+        <div class="row">
+          <h2><CalendarDays :size="19" />节目单</h2>
+          <button class="sub" v-if="guide.length" @click="expanded = true">
+            全部节目 <ChevronRight :size="16" />
+          </button>
+        </div>
+        <div class="upcoming" v-if="upcoming.length">
+          <article v-for="p in upcoming" :key="p.start" :class="{ on: p.start <= now }">
+            <span>{{ time(p.start) }} – {{ time(p.end) }} <b v-if="p.start <= now">正在播出</b></span>
+            <strong :title="p.title">{{ p.title }}</strong>
+            <div
+              v-if="p.start <= now"
+              class="progress"
+              :style="{ width: (100 * (now - p.start)) / (p.end - p.start) + '%' }"
+            ></div>
+          </article>
+        </div>
+        <p v-else class="sub">该频道暂无节目单</p>
+      </section>
+    </section>
+    <section v-else class="empty wait">
+      <Radio :size="40" />{{
+        state.updating.length || state.pending
+          ? '正在采集并检测直播线路…'
+          : '暂无频道，请在管理后台添加直播源'
+      }}
+    </section>
+  </main>
+  <div class="shade" v-if="expanded" @click.self="expanded = false">
+    <div class="dialog">
+      <div class="row">
+        <h2>{{ selected }} · 节目单</h2>
+        <button @click="expanded = false"><X :size="20" /></button>
+      </div>
+      <div class="schedule">
+        <p v-for="p in guide" :key="p.start" :class="{ teal: p.start <= now && p.end > now }">
+          {{ new Date(p.start).getDate() }} 日　{{ time(p.start) }}　{{ p.title }}
+        </p>
+      </div>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,130 @@
+import { lookup, type LookupAddress } from 'node:dns'
+import { isIPv4 } from 'node:net'
+import { Agent, fetch } from 'undici'
+import ipaddr from 'ipaddr.js'
+import { httpUrl } from './parse.ts'
+
+export function publicIp(ip: string) {
+  return ipaddr.process(ip).range() === 'unicast'
+}
+export function checkUrl(input: string, base?: string) {
+  const url = httpUrl(input, base)
+  if (!url) throw Error('无效的 HTTP 地址')
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, '')
+  if (/^(?:.*\.)?localhost\.?$/i.test(host) || (ipaddr.isValid(host) && !publicIp(host)))
+    throw Error('仅支持公网来源')
+  return url
+}
+// Only trust synthetic DNS answers behind an explicitly configured local tunnel.
+// Literal IP URLs still go through checkUrl, and TLS verifies the original hostname.
+export function allowedDnsAddress(ip: string, trustFakeIp: boolean) {
+  return publicIp(ip) || (trustFakeIp && ip.startsWith('198.18.'))
+}
+type Answer = { type: number; data: string; TTL: number }
+export function publicAnswers(records: Answer[]) {
+  return records.filter((r) => r.type === 1 && isIPv4(r.data) && publicIp(r.data))
+}
+// Optional recovery for synthetic DNS answers with no functioning tunnel.
+// Keep the original hostname for TLS. Only the DNS query goes to the resolver.
+const dnsCache = new Map<string, { until: number; result: Promise<LookupAddress[]> }>()
+async function resolvePublic(host: string): Promise<LookupAddress[]> {
+  if (!host.includes('.') || /\.(local|lan|internal|localhost|home|corp|arpa|intranet)\.?$/i.test(host))
+    return []
+  const cached = dnsCache.get(host)
+  if (cached && cached.until > Date.now()) return cached.result
+  const result = (async () => {
+    const r = await fetch('https://223.5.5.5/resolve?type=A&name=' + encodeURIComponent(host), {
+      signal: AbortSignal.timeout(3000),
+      redirect: 'error',
+    })
+    if (!r.ok) {
+      await r.body?.cancel()
+      throw Error('域名解析失败')
+    }
+    const data = JSON.parse((await readBytes(r, 65536)).toString())
+    const answers = publicAnswers(data.Answer || [])
+    if (!answers.length) throw Error('无公网地址')
+    const ttl = Math.min(120, ...answers.map((a) => a.TTL || 0))
+    const entry = dnsCache.get(host)
+    if (entry) entry.until = Date.now() + ttl * 1000
+    return answers.map((a) => ({ address: a.data, family: 4 }))
+  })()
+  if (dnsCache.size >= 512) dnsCache.delete(dnsCache.keys().next().value!)
+  dnsCache.set(host, { until: Date.now() + 3000, result })
+  return result
+}
+function createDispatcher(trustFakeIp: boolean, connections: number) {
+  return new Agent({
+    connections,
+    connect: {
+      timeout: 6500,
+      lookup(host, options, cb) {
+        const backup = process.env.TVHUB_FAKE_IP_DNS === 'alidns'
+        const finish = (rows: LookupAddress[]) => {
+          const valid = rows.filter(
+            (a) =>
+              allowedDnsAddress(a.address, trustFakeIp) &&
+              (!Number(options.family) || a.family === options.family),
+          )
+          if (!valid.length) return cb(new Error('无公网地址'), '', 4)
+          if (options.all) cb(null, valid)
+          else cb(null, valid[0].address, valid[0].family)
+        }
+        let settled = false
+        const recover = () => {
+          settled = true
+          void resolvePublic(host).then(finish, (error) => cb(error, '', 4))
+        }
+        // Windows can take longer to return EAI_AGAIN than the connect timeout.
+        const timer = backup ? setTimeout(recover, 1500).unref() : undefined
+        lookup(host, { all: true, verbatim: false }, (err, addresses) => {
+          if (settled) return
+          clearTimeout(timer)
+          if (err) return backup && err.code === 'EAI_AGAIN' ? recover() : cb(err, '', 4)
+          if (backup && addresses.length && addresses.every((a) => a.address.startsWith('198.18.'))) recover()
+          else finish(addresses)
+        })
+      },
+    },
+  })
+}
+export function remotePool(connections: number) {
+  const dispatcher = createDispatcher(false, connections)
+  const tunnel = process.env.TVHUB_TRUST_FAKE_IP === '1' ? createDispatcher(true, connections) : undefined
+  return async function openRemote(input: string, signal: AbortSignal, range?: string) {
+    let url = checkUrl(input)
+    for (let i = 0; i < 5; i++) {
+      const target = new URL(url)
+      const response = await fetch(url, {
+        dispatcher: tunnel && target.protocol === 'https:' && !target.port ? tunnel : dispatcher,
+        signal,
+        redirect: 'manual',
+        headers: { 'User-Agent': 'Mozilla/5.0 TVHub/1.0', ...(range ? { range } : {}) },
+      })
+      if (response.ok && response.body) return response
+      await response.body?.cancel()
+      const next = response.headers.get('location')
+      if (response.status >= 300 && response.status < 400 && next) url = checkUrl(next, url)
+      else throw Error('HTTP ' + response.status)
+    }
+    throw Error('重定向过多')
+  }
+}
+export const openRemote = remotePool(6)
+export async function readBytes(r: Awaited<ReturnType<typeof openRemote>>, limit: number, truncate = false) {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const data of r.body!) {
+    chunks.push(Buffer.from(data))
+    size += data.byteLength
+    if (size > limit) {
+      if (!truncate) throw Error('响应过大')
+      break
+    }
+  }
+  return Buffer.concat(chunks).subarray(0, limit)
+}
+export function reason(err: any) {
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return '请求超时'
+  return String(err.cause?.code || err.cause?.message || err.message || err).slice(0, 130)
+}
