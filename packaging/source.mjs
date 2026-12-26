@@ -35,6 +35,7 @@ try {
     'start.cmd',
     'stop.cmd',
     'restart.cmd',
+    'tvhub-home.cmd',
     'tsconfig.json',
     'vite.config.ts',
   ]
