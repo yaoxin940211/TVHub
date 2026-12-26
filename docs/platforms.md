@@ -6,6 +6,32 @@
 
 ## Linux 和 macOS
 
+### 免安装包
+
+在终端运行 `uname -m` 确认处理器，下载[同一版本](https://github.com/yaoxin940211/TVHub/releases)的包和其 `.sha256` 文件。完整文件名以 `TVHub-v版本号-` 开头。免安装包均含 Node.js、FFmpeg 和 FFprobe。解压到有写权限的空目录，保留完整目录结构。
+
+| 系统与处理器 | 文件名后缀 | 在 TVHub 目录中运行 |
+| --- | --- | --- |
+| Linux x86_64 | `Linux-x64-Lite.tar.gz` | `TVHUB_LOCAL_ONLY=1 PORT=3100 ./start.sh` |
+| Linux aarch64 | `Linux-arm64-Lite.tar.gz` | `TVHUB_LOCAL_ONLY=1 PORT=3100 ./start.sh` |
+| macOS Intel | `macOS-x64-Lite.tar.gz` | `TVHUB_LOCAL_ONLY=1 PORT=3100 ./start.command` |
+| macOS Apple Silicon | `macOS-arm64-Lite.tar.gz` | `TVHUB_LOCAL_ONLY=1 PORT=3100 ./start.command` |
+
+Linux 建议使用具有 glibc 和 libstdc++ 的现代 64 位发行版。Alpine、旧版 NAS 和 32 位 ARM 请先核对运行环境，支持 Docker 的 64 位设备可直接使用容器。macOS 包面向 macOS 13 及以上版本，未做 Apple 公证。若系统提示无法验证开发者，先核对校验值及来源，按系统提示决定是否允许该文件运行。
+
+以 Linux x64 为例，下载目录中只保留一个目标版本，在该目录中运行以下命令。macOS 可用 `shasum -a 256 -c 文件名.sha256`。
+
+```sh
+sha256sum -c TVHub-v*-Linux-x64-Lite.tar.gz.sha256
+tar -xzf TVHub-v*-Linux-x64-Lite.tar.gz
+cd TVHub
+TVHUB_LOCAL_ONLY=1 PORT=3100 ./start.sh
+```
+
+访问 [首页](http://127.0.0.1:3100/)。需要手机连接时，确认防火墙只允许可信局域网，再移除 `TVHUB_LOCAL_ONLY=1`。启动脚本会固定工作目录，可直接从其他目录调用。升级前先停止本实例，备份 `data/` 和 `downloads/` 及其他下载目录，保留原来的存储路径。不要让两个进程同时使用同一份数据。
+
+### 通用包和源码的依赖
+
 安装 Node.js 22.16 或更高版本。Debian / Ubuntu 可用 `sudo apt-get install ffmpeg`，macOS 可用 `brew install ffmpeg`。确认 `node -v`、`ffmpeg -version` 和 `ffprobe -version` 可用。使用有写权限的普通用户目录。
 
 ### 使用跨平台服务包
@@ -31,9 +57,23 @@ TVHUB_LOCAL_ONLY=1 PORT=3100 npm start
 
 - 独立测试时可加 `TVHUB_OFFLINE=1`，禁用远程媒体请求、启动采集和更新检查。真实服务部署时应移除此设置。演示数据专供 `npm run dev`。
 - 下载附加目录使用 `TVHUB_DOWNLOAD_DIRS`。Linux 和 macOS 用冒号分隔，Windows 用分号。Linux 主机通过浏览器访问自身回环地址才能管理下载。远程管理时可使用受信任的 SSH 本地端口转发连接服务主机的回环地址。
-- 通过系统服务启动时必须设置工作目录为 TVHub 所在目录，使用绝对的 Node 路径，并将 FFmpeg 和 FFprobe 所在目录加入服务进程的 PATH。自动安装升级只适用于 Windows 便携版。
+- 通过系统服务运行通用包或源码时必须设置工作目录为 TVHub 所在目录，使用绝对的 Node 路径，并将 FFmpeg 和 FFprobe 所在目录加入服务进程的 PATH。自动安装升级只适用于 Windows 便携版。
 
-## Docker Compose
+## 从 GHCR 运行 Docker 镜像
+
+首个包含镜像的版本发布后，可直接拉取 `ghcr.io/yaoxin940211/tvhub`。Docker 根据宿主机选择 `linux/amd64` 或 `linux/arm64`。建议将下例的 `latest` 改成[发布页](https://github.com/yaoxin940211/TVHub/releases)上明确的稳定版本标签。预发布仅有版本标签。请使用空闲端口和新的容器名、卷名。
+
+```sh
+docker run -d --name tvhub-ghcr --init -p 127.0.0.1:3100:3100 \
+  -e PORT=3100 -e TVHUB_PUBLIC_HOST=127.0.0.1 \
+  -v tvhub_ghcr_data:/opt/tvhub/data -v tvhub_ghcr_downloads:/opt/tvhub/downloads \
+  ghcr.io/yaoxin940211/tvhub:latest
+docker exec tvhub-ghcr cat data/initial-admin.txt
+```
+
+第二条命令仅在本人终端查看初始密码。用 `docker stop tvhub-ghcr` 停止，`docker start tvhub-ghcr` 再次启动。需要对局域网开放时，将上面两处 `127.0.0.1` 替换为主机的同一私有 IPv4 地址。下文的网桥权限和持久化说明同样适用。
+
+## 从源码运行 Docker Compose
 
 在独立源码目录运行。默认将容器端口发布到主机的 127.0.0.1:3100。端口已使用时可设置 `TVHUB_PORT`。新项目应使用独立的 Compose 项目名以避免复用旧卷。
 

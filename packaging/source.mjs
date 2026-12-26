@@ -67,7 +67,8 @@ try {
       filter(path) {
         const stat = lstatSync(path)
         return (
-          stat.isDirectory() || (stat.isFile() && /\.(?:ts|vue|css|svg|png|mjs|cjs|cmd|ps1|txt)$/i.test(path))
+          stat.isDirectory() ||
+          (stat.isFile() && /\.(?:ts|vue|css|svg|png|mjs|cjs|cmd|ps1|sh|txt)$/i.test(path))
         )
       },
     })

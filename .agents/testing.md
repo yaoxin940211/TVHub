@@ -9,6 +9,8 @@
 | 媒体或跨模块 | `npm test`，包含真实 FFmpeg 和各平台适用的集成测试 |
 | 独立服务包 | `npm run pack:server` 后运行 `node scripts/smoke.mjs` |
 | Windows 便携版 | `npm run pack:win` 后运行 `node scripts/smoke.mjs --portable` |
+| Linux 和 macOS 免安装包 | `npm run pack:unix`，再运行 `node scripts/smoke.mjs --portable`。编译器要求见[发布指南](../docs/releasing.md) |
+| 附件与镜像发布 | `npm exec -- tsx --test test/release.test.mjs`，PR 还会在临时镜像仓库验证两种架构 |
 | Docker | `docker build -t tvhub:test .` 后运行 `node scripts/docker-smoke.mjs tvhub:test` |
 
 首次浏览器测试先运行 `npx playwright install chromium`。缺少 Linux 系统库的 CI 使用 `npx playwright install --with-deps chromium`。浏览器测试独立启动子进程，等待 IPC 返回随机端口，结束后清理自己的目录。不要复用正在运行的服务器。测试截图仅在失败时保存在 test-results。

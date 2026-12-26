@@ -13,90 +13,103 @@ jobs:
   quick:
     if: github.event_name == 'pull_request' || !github.event.deleted
     name: Typecheck, lint and fast tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
-
-      - run: npm ci
-      - run: npm run check
-
-  native:
-    needs: quick
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
-
-      - run: npm ci
-      - name: Prepare FFmpeg
-        run: |
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            sudo apt-get update && sudo apt-get install -y ffmpeg
-          else
-            command -v ffmpeg >/dev/null || brew install ffmpeg
-          fi
-          ffmpeg -version && ffprobe -version
-      - run: npm test
-      - run: npm run pack:server
-      - run: node scripts/smoke.mjs
-      - run: npm run pack:source
-      - if: runner.os == 'macOS'
-        run: |
-          npx playwright install webkit
-          npx playwright test --browser=webkit --grep 触屏下载
-      - if: runner.os == 'Linux'
-        run: |
-          npx playwright install --with-deps chromium
-          npm run test:ui
-          docker build -t tvhub:test .
-          node scripts/docker-smoke.mjs tvhub:test
-
-  check:
-    needs: quick
-    if: github.event_name == 'pull_request' || !github.event.deleted
-    name: TVHub Windows CI
-    runs-on: windows-2025
-    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
 
-      - name: Check release tag and commit
-        if: github.event_name == 'push'
+      - name: Check version and release ancestry
+        id: version
         run: |
-          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -cnotmatch '^\d+\.\d+\.\d+(-[\w.-]+)?$') {
-            throw "Tag must match package.json (v$version)"
-          }
-          git merge-base --is-ancestor HEAD origin/main
-          if ($LASTEXITCODE -ne 0) { throw 'Tag must point to a commit on main' }
+          tag=$(node --input-type=module -e "import {tag} from './packaging/version.mjs'; console.log(tag)")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF" == "refs/tags/$tag" ]] || { echo "Expected tag $tag"; exit 1; }
+            git merge-base --is-ancestor HEAD origin/main || { echo 'Tag must point to a commit on main'; exit 1; }
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+      - run: npm ci
+      - run: npm run check
+
+  native:
+    needs: quick
+    name: ${{ matrix.edition }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            edition: Linux-x64-Lite
+          - os: ubuntu-24.04-arm
+            edition: Linux-arm64-Lite
+          - os: macos-15-intel
+            edition: macOS-x64-Lite
+          - os: macos-15
+            edition: macOS-arm64-Lite
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *node
+      - run: npm ci
+      - name: Prepare media tests and native compiler
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg musl-tools
+          else
+            command -v ffmpeg >/dev/null || brew install ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+      - run: npm test
+      - run: npm run pack:server
+      - run: node scripts/smoke.mjs
+      - run: npm run pack:source
+      - name: Build portable archive with bundled Node and FFmpeg
+        run: node packaging/server.mjs --portable
+      - run: node scripts/smoke.mjs --portable
+      - if: matrix.edition == 'macOS-arm64-Lite'
+        run: |
+          npx playwright install webkit
+          npx playwright test --browser=webkit --grep 触屏下载
+      - if: matrix.edition == 'Linux-x64-Lite'
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:ui
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives-${{ matrix.edition }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          path: |
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-${{ matrix.edition }}.tar.gz
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-${{ matrix.edition }}.tar.gz.sha256
+
+  check:
+    needs: quick
+    name: TVHub Windows CI
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *node
       - run: npm ci
       - name: Test, build and package
         run: npm run release
@@ -104,47 +117,104 @@ jobs:
       - run: node scripts/smoke.mjs
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
         with:
-          name: release
+          name: archives-Windows
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
           compression-level: 0
           path: |
-            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Server.tar.gz
-            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Server.tar.gz.sha256
-            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Source.zip
-            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Source.zip.sha256
-            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Lite.zip
-            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Lite.zip.sha256
-            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Updater.zip
-            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Updater.zip.sha256
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-Server.tar.gz
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-Server.tar.gz.sha256
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-Source.zip
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-Source.zip.sha256
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-Windows-x64-Lite.zip
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-Windows-x64-Lite.zip.sha256
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-Windows-x64-Updater.zip
+            release/${{ needs.quick.outputs.tag }}/TVHub-${{ needs.quick.outputs.tag }}-Windows-x64-Updater.zip.sha256
+
+  docker:
+    needs: quick
+    name: Docker linux/${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - *node
+      - name: Build and exercise the native image
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.quick.outputs.tag }}
+        run: |
+          image="tvhub:ci-$ARCH"
+          docker buildx build --platform "linux/$ARCH" --load --provenance=false \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" -t "$image" .
+          [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == "linux/$ARCH" ]]
+          node scripts/docker-smoke.mjs "$image"
+          docker save --output "$RUNNER_TEMP/$ARCH.tar" "$image"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: images-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 1
+
+  rehearse:
+    if: github.event_name == 'pull_request'
+    needs: [check, native, docker]
+    name: Verify archives and rehearse multi-arch publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      registry:
+        image: registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+        ports:
+          - 127.0.0.1:5000:5000
+    steps:
+      - *checkout
+      - *node
+      - &archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archives-*
+          path: archives
+          merge-multiple: true
+      - &images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: images-*
+          path: images
+          merge-multiple: true
+      - run: node scripts/distribute.mjs --rehearse
 
   publish:
     if: github.event_name == 'push' && !github.event.deleted
-    needs: [check, native]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    needs: [check, native, docker]
+    name: Publish GitHub Release and GHCR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency: tvhub-release
     permissions:
       contents: write
+      packages: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-
-      - name: Verify archives and publish GitHub Release
+      - *checkout
+      - *node
+      - *archives
+      - *images
+      - run: node scripts/distribute.mjs --publish
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          tag="$GITHUB_REF_NAME"
-          files=()
-          for edition in Source.zip Server.tar.gz Windows-x64-Lite.zip Windows-x64-Updater.zip; do
-            zip="TVHub-$tag-$edition"
-            tr -d '\r' < "$zip.sha256" | sha256sum --check -
-            files+=("$zip" "$zip.sha256")
-          done
-          flags=()
-          if [[ "$tag" == *-* ]]; then flags+=(--prerelease --latest=false); fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "TVHub $tag" --generate-notes "${flags[@]}" "${files[@]}"
+      - if: always()
+        run: docker logout ghcr.io

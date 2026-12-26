@@ -35,6 +35,7 @@ TVHub 为家庭局域网提供直播和点播。默认用中文沟通，界面�
 | 下载 `/vod?downloads=1` | `Downloads.vue`、`downloads.ts`、`download-media.ts` | `download.test.ts`、`queue.test.ts` |
 | 下载到手机 | `PhoneDownload.vue`、`phone-downloads.ts`、`download-catalog.ts` | `phone.test.ts`、`ui/tvhub.spec.ts` |
 | 后台 `/admin`、账号与 Emby | `auth.ts`、`local-host.ts`、`viewers.ts`、`emby.ts` | `admin.test.ts`、`local-host.test.ts`、`clients.test.ts` |
+| 免安装包与镜像 | `packaging/unix.mjs`、`packaging/release.mjs`、`scripts/distribute.mjs`、`Dockerfile` | `release.test.mjs`、`archive.test.mjs`，再按测试指南验证实包 |
 | Windows 启动与升级 | 根目录 `.cmd`、`packaging/`、`src/updates.ts` | `restart.test.mjs`、`updates.test.ts`、`portable-update.test.ts` |
 
 ## 保持这些边界

@@ -9,11 +9,94 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { output, tag } from '../packaging/version.mjs'
+import { unixTarget } from '../packaging/unix.mjs'
 
 const portable = process.argv.includes('--portable')
-const archive = join(output, 'TVHub-' + tag + (portable ? '-Windows-x64-Lite.zip' : '-Server.tar.gz'))
+const unix = portable && process.platform !== 'win32' ? unixTarget() : null
+const edition = unix ? unix.edition + '.tar.gz' : portable ? 'Windows-x64-Lite.zip' : 'Server.tar.gz'
+const archive = join(output, 'TVHub-' + tag + '-' + edition)
 const work = mkdtempSync(join(tmpdir(), 'tvhub-smoke-'))
 const cwd = join(work, 'TVHub')
+function remux() {
+  const tool = (name, args, input) =>
+    execFileSync(join(cwd, 'runtime', name), args, {
+      input,
+      timeout: 20000,
+      env: { ...process.env, PATH: '' },
+    })
+  const input = tool('ffmpeg', [
+    '-v',
+    'error',
+    '-nostdin',
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc2=size=128x72:rate=10',
+    '-f',
+    'lavfi',
+    '-i',
+    'sine=frequency=440',
+    '-t',
+    '2',
+    '-c:v',
+    'mpeg2video',
+    '-threads',
+    '1',
+    '-c:a',
+    'aac',
+    '-f',
+    'mpegts',
+    'pipe:1',
+  ])
+  const output = join(work, 'merged.mp4')
+  tool(
+    'ffmpeg',
+    [
+      '-v',
+      'error',
+      '-nostdin',
+      '-protocol_whitelist',
+      'pipe',
+      '-f',
+      'mpegts',
+      '-i',
+      'pipe:0',
+      '-map',
+      '0:v:0',
+      '-map',
+      '0:a?',
+      '-c',
+      'copy',
+      '-movflags',
+      '+faststart',
+      '-f',
+      'mp4',
+      output,
+    ],
+    input,
+  )
+  const { streams, format } = JSON.parse(
+    tool('ffprobe', [
+      '-v',
+      'error',
+      '-protocol_whitelist',
+      'file',
+      '-f',
+      'mov',
+      '-count_frames',
+      '-show_entries',
+      'format=duration:stream=codec_name,height,nb_read_frames',
+      '-of',
+      'json',
+      output,
+    ]),
+  )
+  assert.equal(streams[0].height, 72)
+  assert.equal(Number(streams[0].nb_read_frames), 20)
+  assert.equal(streams[1].codec_name, 'aac')
+  assert(Math.abs(Number(format.duration) - 2) < 0.2)
+}
+
 async function run() {
   const probe = createServer()
   for (let attempt = 0; ; attempt++) {
@@ -27,12 +110,18 @@ async function run() {
   }
   const port = probe.address().port
   await new Promise((resolve) => probe.close(resolve))
-  const child = spawn(portable ? join(cwd, 'runtime/node.exe') : process.execPath, ['runtime/server.cjs'], {
-    cwd,
+  const command = unix
+    ? join(cwd, unix.launcher)
+    : portable
+      ? join(cwd, 'runtime/node.exe')
+      : process.execPath
+  const child = spawn(command, unix ? [] : ['runtime/server.cjs'], {
+    cwd: unix ? work : cwd,
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'inherit'],
     env: {
       ...process.env,
+      ...(unix ? { PATH: '' } : {}),
       PORT: String(port),
       TVHUB_OFFLINE: '1',
       TVHUB_LOCAL_ONLY: '1',
@@ -73,11 +162,20 @@ async function run() {
       body: JSON.stringify({ username: 'admin', password }),
     })
     assert.equal(login.status, 200)
-    const overview = await request('/api/admin', {
-      headers: { cookie: login.headers.get('set-cookie').split(';')[0] },
-    })
+    const cookie = login.headers.get('set-cookie').split(';')[0]
+    const overview = await request('/api/admin', { headers: { cookie } })
+    if (portable) {
+      const response = await request('/api/admin/diagnose', {
+        method: 'POST',
+        headers: { cookie, 'X-TVHub': '1', 'Content-Type': 'application/json' },
+        body: '{}',
+      })
+      assert.equal(response.status, 200)
+      const checks = await response.json()
+      for (const name of ['分片合并', '视频校验']) assert(checks.find((c) => c.name === name)?.ok, name)
+    }
     const data = await overview.json()
-    assert.equal(data.updates.portable, portable)
+    assert.equal(data.updates.portable, portable && !unix)
     assert.equal(data.updates.automatic, false)
     assert.equal(data.port, port)
     return data.sources.length
@@ -88,6 +186,7 @@ async function run() {
 }
 try {
   execFileSync(process.platform === 'win32' ? 'tar.exe' : 'tar', ['-xf', archive, '-C', work])
+  if (unix) remux()
   const initial = await run()
   assert(initial > 0)
   assert.equal(await run(), initial)

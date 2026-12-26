@@ -22,6 +22,7 @@
     "serve": "node packaging/ffmpeg.mjs && tsx src/server.ts",
     "build": "npm run typecheck && vite build",
     "pack:server": "npm run build && node packaging/server.mjs",
+    "pack:unix": "npm run build && node packaging/server.mjs --portable",
     "pack:win": "npm run build && node packaging/windows.mjs",
     "pack:source": "node packaging/source.mjs",
     "release": "npm test && npm run pack:win && node packaging/server.mjs && npm run pack:source"

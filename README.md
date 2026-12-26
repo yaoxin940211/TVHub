@@ -27,7 +27,9 @@
 
 ### Linux、macOS 与 Docker
 
-跨平台服务包 `Server.tar.gz` 需要系统提供 Node.js 22.16+、FFmpeg 和 FFprobe。解压后在 TVHub 目录运行 `TVHUB_LOCAL_ONLY=1 PORT=3100 node runtime/server.cjs`。Docker 用户可在独立源码目录运行 `docker compose -p tvhub-home up -d --build`。默认仅向本机发布 3100 端口。局域网开放、账号、持久卷和停止方法见[跨平台运行说明](docs/platforms.md)。
+从[版本附件](https://github.com/yaoxin940211/TVHub/releases)选择和设备匹配的 `Lite.tar.gz`。Linux 支持 x64、ARM64，macOS 支持 Intel 和 Apple Silicon。解压后在 TVHub 目录运行 `./start.sh`（Linux）或 `./start.command`（macOS）。这四个便携包内置 Node.js、FFmpeg 和 FFprobe。通用 `Server.tar.gz` 仍使用系统依赖。
+
+Docker 镜像 `ghcr.io/yaoxin940211/tvhub` 同时支持 `linux/amd64` 和 `linux/arm64`，推荐选择明确的版本标签。也可在独立源码目录运行 `docker compose -p tvhub-home up -d --build`。选择包、校验、配置端口和持久卷的方法见[跨平台运行说明](docs/platforms.md)。新附件与镜像从启用此流程后的首个版本标签开始提供。
 
 ### 从源码运行
 
@@ -116,6 +118,7 @@ $env:PORT = '3100'
 | `npm run dev` | 本机 3100 端口预览。每次使用独立的 `.dev/run-*`、离线样例和 Vite 热更新。 |
 | `npm run check` | 类型检查、ESLint 和快速测试。 |
 | `npm run test:ui` | 在隔离的浏览器中验证页面与下载。首次先执行 `npx playwright install chromium`。 |
+| `npm run pack:unix` | 在 Linux 或 macOS 上构建当前系统和处理器对应的免安装包。 |
 | `npm run pack:server` | 构建跨平台服务包和 SHA-256 校验文件。 |
 | `npm test` | 运行自动化测试，包含临时数据库和合成媒体测试。 |
 | `npm run build` | 检查类型并构建前端到 `dist/`。 |
@@ -123,7 +126,7 @@ $env:PORT = '3100'
 | `npm run setup:ffmpeg` | 在 Windows x64 上预先下载或校验 FFmpeg 和 FFprobe。 |
 | `npm run release` | 在 Windows x64 上执行测试、构建并生成 Lite 便携包、升级工具、跨平台服务包、源码包和 SHA-256 校验文件。 |
 
-对 `main` 的改动通过 PR 合入。GitHub Actions 自动测试并试打包，推送与项目版本一致的 `v` 标签后自动发布。版本更新、打标签和本地验证步骤见[发布指南](docs/releasing.md)。
+对 `main` 的改动通过 PR 合入。GitHub Actions 在 PR 中构建各平台的包和双架构镜像，使用临时仓库演练发布。推送与主分支项目版本一致的 `v` 标签后自动发布到 GitHub Releases 和 GHCR。版本更新、打标签和本地验证步骤见[发布指南](docs/releasing.md)。
 
 ## 来源与第三方组件
 
