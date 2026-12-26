@@ -61,13 +61,13 @@ TVHUB_LOCAL_ONLY=1 PORT=3100 npm start
 
 ## 从 GHCR 运行 Docker 镜像
 
-首个包含镜像的版本发布后，可直接拉取 `ghcr.io/yaoxin940211/tvhub`。Docker 根据宿主机选择 `linux/amd64` 或 `linux/arm64`。建议将下例的 `latest` 改成[发布页](https://github.com/yaoxin940211/TVHub/releases)上明确的稳定版本标签。预发布仅有版本标签。请使用空闲端口和新的容器名、卷名。
+从 v1.2.0 起可直接拉取 `ghcr.io/yaoxin940211/tvhub`。Docker 根据宿主机选择 `linux/amd64` 或 `linux/arm64`。下例固定使用 v1.2.0，也可选用[发布页](https://github.com/yaoxin940211/TVHub/releases)中的其他版本。使用 `latest` 可拉取最新稳定版。预发布仅有版本标签。请使用空闲端口和新的容器名、卷名。
 
 ```sh
 docker run -d --name tvhub-ghcr --init -p 127.0.0.1:3100:3100 \
   -e PORT=3100 -e TVHUB_PUBLIC_HOST=127.0.0.1 \
   -v tvhub_ghcr_data:/opt/tvhub/data -v tvhub_ghcr_downloads:/opt/tvhub/downloads \
-  ghcr.io/yaoxin940211/tvhub:latest
+  ghcr.io/yaoxin940211/tvhub:v1.2.0
 docker exec tvhub-ghcr cat data/initial-admin.txt
 ```
 
