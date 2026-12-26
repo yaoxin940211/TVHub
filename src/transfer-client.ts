@@ -1,3 +1,14 @@
+import { ref } from 'vue'
+
+export const local = ref(['localhost', '127.0.0.1'].includes(location.hostname))
+if (location.hostname === 'tvhub.home') {
+  // The domain is shared by the server and LAN viewers. Only the server can tell them apart.
+  void fetch('/api/status')
+    .then((response) => response.ok && response.json())
+    .then((status) => { local.value = status?.local === true })
+    .catch(() => { local.value = false })
+}
+
 export function size(n: number) {
   if (!Number.isFinite(n) || n <= 0) return '0 KB'
   if (n < 1024) return Math.floor(n) + ' B'

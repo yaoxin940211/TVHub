@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import Hls from 'hls.js'
+import { local } from './transfer-client'
 import { bufferVod, defaultBuffer, type BufferSettings } from './vod-buffer'
 import {
   bufferLeft,
@@ -52,7 +53,6 @@ const { tests, measuring } = picker
 const options = ref<HTMLDialogElement>()
 const cacheInfo = ref({ cached: 0, pinned: false })
 const cacheMessage = ref('')
-const local = ['localhost', '127.0.0.1'].includes(location.hostname)
 let report: ReturnType<typeof playbackReport> | undefined
 let stallTimer = 0,
   waitingSince = 0,

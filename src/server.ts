@@ -5,6 +5,7 @@ import { installMonitor } from './monitor.ts'
 import { installRuntime } from './runtime.ts'
 import { startCatalog, readCatalog, maintenance, setCatalogPressure } from './catalog.ts'
 import express from 'express'
+import { clientAccess } from './local-host.ts'
 import { networkInterfaces } from 'node:os'
 import { spawn } from 'node:child_process'
 import cron from 'node-cron'
@@ -40,18 +41,16 @@ const localOnly = process.env.TVHUB_LOCAL_ONLY === '1'
 // Prefer the home network over VPN and virtual adapters in the client setup page.
 const virtual = (name: string) =>
   Number(/virtual|vmware|vethernet|wintun|vpn|tunnel|docker|loopback/i.test(name))
-const lan = Object.entries(networkInterfaces())
+const lanInterfaces = Object.entries(networkInterfaces())
   .sort(([a], [b]) => virtual(a) - virtual(b))
   .flatMap(([, addresses]) => addresses || [])
   .filter((a) => a?.family === 'IPv4' && ipaddr.process(a.address).range() === 'private')
-  .map((a) => a!.address)
+const lan = lanInterfaces.map((entry) => entry.address)
 app.disable('x-powered-by')
 app.use((req, res, next) => {
-  const host = req.hostname
-  const local = req.socket.remoteAddress === '127.0.0.1' && ['localhost', '127.0.0.1'].includes(host)
-  const range = ipaddr.process(req.socket.remoteAddress!).range()
-  if (!local && (!lan.includes(host) || !['private', 'loopback'].includes(range))) return res.sendStatus(403)
-  res.locals.local = local
+  const access = clientAccess(req.hostname, req.socket.remoteAddress!, req.socket.localAddress, lanInterfaces)
+  if (!access) return res.sendStatus(403)
+  res.locals.local = access === 'local'
   res.set({
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
@@ -63,7 +62,7 @@ app.use((req, res, next) => {
   next()
 })
 installRuntime(app, setCatalogPressure)
-app.get('/api/status', (_req, res) => res.json({ api: 2, service: 'TVHub' }))
+app.get('/api/status', (_req, res) => res.json({ api: 2, service: 'TVHub', local: res.locals.local }))
 app.get('/api/channels', (_req, res) =>
   catalogJson(res, { ...status(), local: res.locals.local, rows: catalog() }),
 )

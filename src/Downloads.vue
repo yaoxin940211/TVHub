@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, defineAsyncComponent } from 'vue'
 import { Download, ListVideo, X, Check } from '@lucide/vue'
-import { transfers } from './transfer-client'
+import { local, transfers } from './transfer-client'
 const DownloadQueue = defineAsyncComponent(() => import('./DownloadQueue.vue'))
 import type { Detail, Source, Part } from './vod-client'
 
 const props = defineProps<{ film?: Detail; line?: Source; part?: Part }>()
-const local = ['127.0.0.1', 'localhost'].includes(location.hostname)
 const modal = ref<HTMLDialogElement>()
 const selected = ref<string[]>([])
 const source = shallowRef<Source>()
