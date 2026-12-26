@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,9 +11,13 @@ test('Windows 重启核对实例、端口和健康状态，清理计划任务遗
   skip: process.platform !== 'win32',
 }, async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'tvhub restart-'))
-  const run = (args = []) => execFileSync('cmd.exe', ['/d', '/c', 'restart.cmd', ...args], {
-    cwd, encoding: 'utf8', timeout: 60000, windowsHide: true,
-  })
+  const execute = (file, args) => {
+    const result = spawnSync(file, args, { cwd, encoding: 'utf8', timeout: 60000, windowsHide: true })
+    if (result.error) throw result.error
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    return result.stdout
+  }
+  const run = (...args) => execute('cmd.exe', ['/d', '/c', 'restart.cmd', ...args])
   const state = () => JSON.parse(readFileSync(join(cwd, 'state.json'), 'utf8'))
   t.after(async () => {
     try {
@@ -50,7 +54,7 @@ test('Windows 重启核对实例、端口和健康状态，清理计划任务遗
     await delay(50)
   }
   const first = state()
-  assert.match(run(['--check']), /Manual TVHub/)
+  assert.match(run('--check'), /Manual TVHub/)
   assert.deepEqual(state(), first)
   assert.match(run(), /new PID/)
   const second = state()
@@ -69,9 +73,9 @@ test('Windows 重启核对实例、端口和健康状态，清理计划任务遗
     }
     & .\\packaging\\restart.ps1
   `
-  const log = execFileSync('powershell.exe', [
+  const log = execute('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', task,
-  ], { cwd, encoding: 'utf8', timeout: 60000, windowsHide: true })
+  ])
   assert.match(log, /scheduled task/)
   assert.match(log, /new PID/)
   const third = state()

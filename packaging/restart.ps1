@@ -4,13 +4,14 @@ $ErrorActionPreference = 'Stop'
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
 $root = Split-Path -Parent $PSScriptRoot
 $entry = Join-Path $root 'start.cmd'
-$preflight = Join-Path $root 'node_modules\tsx\dist\preflight.cjs'
-$source = ' --require ' + [regex]::Escape($preflight) + ' --import \S+ src[/\\]server\.ts$'
+$preflight = [IO.Path]::GetFullPath((Join-Path $root 'node_modules\tsx\dist\preflight.cjs'))
+$source = ' --require (?<loader>[a-z]:\\.+?\\node_modules\\tsx\\dist\\preflight\.cjs) --import \S+ src[/\\]server\.ts$'
 
 function Get-TVHubServers {
-    # The absolute tsx preflight path identifies this source installation.
+    # Windows may give Node an 8.3 path while PowerShell uses the long directory name.
     Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object {
-        ([string]$_.CommandLine).Trim().Replace('"', '') -match $source
+        ([string]$_.CommandLine).Trim().Replace('"', '') -match $source -and
+            [IO.Path]::GetFullPath($Matches.loader) -eq $preflight
     }
 }
 
