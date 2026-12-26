@@ -67,7 +67,8 @@ Infuse 通过 Emby 读取普通未加密 TS 点播时，TVHub 按需输出可拖
 
 迁移和升级
 双击 start.cmd 时自动检查 GitHub 最新稳定版，有新版才下载 Lite 包并校验 SHA-256 后升级。
-检查或下载失败会继续启动当前版本。服务运行中不会自动重启。设置 TVHUB_AUTO_UPDATE=0 可关闭启动检查。
+检查或下载失败会继续启动当前版本。服务运行中不会自动重启。设置 TVHUB_AUTO_UPDATE=0 可关闭自动检查和启动升级。
+管理后台显示当前版本和新版本提醒。服务启动后及每隔 24 小时检查一次，点击“检查更新”也可手动查询，不会安装更新。
 手动升级请先双击 stop.cmd，再双击 update.cmd，完成后双击 start.cmd。仅检查版本可运行 update.cmd /check。
 旧版没有 update.cmd 时，把发布附件 Windows-x64-Updater.zip 中的两个文件解压到 start.cmd 旁。
 升级保留 data、downloads 和 start.cmd 的默认端口。其他自定义启动逻辑请另存。升级时请勿关闭窗口。

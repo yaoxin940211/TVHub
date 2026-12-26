@@ -11,10 +11,13 @@ import {
   Radio,
   ShieldCheck,
   HardDrive,
+  ArrowUpCircle,
+  ExternalLink,
 } from '@lucide/vue'
 import { state, channels, refresh, time, good, available, full } from './client'
 import Clients from './Clients.vue'
 import { labelQuality } from './quality'
+import type { UpdateStatus } from './updates'
 const Monitor = defineAsyncComponent(() => import('./Monitor.vue'))
 const clientSettings = ref({ users: [] as { id: string; name: string }[], lan: [] as string[], port: 3000 })
 type Source = {
@@ -85,6 +88,23 @@ const cache = ref<{ limitGB: number; bytes: number; warning: string }>()
 const draft = ref<number | ''>('')
 const cacheNotice = ref('')
 const saving = ref('')
+const updates = ref<UpdateStatus>()
+const checking = ref(false)
+const checkError = ref('')
+const showResult = ref(false)
+async function checkUpdates() {
+  if (checking.value) return
+  checking.value = true
+  showResult.value = true
+  checkError.value = ''
+  try {
+    updates.value = await api('updates', {})
+  } catch (e: any) {
+    checkError.value = e.message
+  } finally {
+    checking.value = false
+  }
+}
 function selectView(name: string) {
   view.value = name
   window.history.replaceState(null, '', name === '运行状态' ? '/admin#runtime' : '/admin')
@@ -150,6 +170,7 @@ async function load() {
   try {
     const data = await api()
     logged.value = true
+    if (!checking.value) updates.value = data.updates
     sources.value = data.sources
     guides.value = data.guides || []
     clientSettings.value = { users: data.viewers, lan: data.lan, port: data.port }
@@ -237,13 +258,48 @@ onUnmounted(() => clearInterval(timer))
       <button class="primary" :disabled="busy">登录</button>
     </form>
     <template v-else>
-      <div class="row">
-        <h1>媒体管理</h1>
+      <div class="row admin-heading">
         <div class="actions">
+          <h1>媒体管理</h1>
+          <small v-if="updates" title="当前版本">{{ updates.current }}</small>
+        </div>
+        <div class="actions">
+          <button v-if="updates" @click="checkUpdates" :disabled="checking">
+            <RefreshCw :size="15" :class="{ spin: checking }" />{{ checking ? '检查中…' : '检查更新' }}
+          </button>
           <button @click="open('修改密码')"><KeyRound :size="15" />修改密码</button
           ><button @click="run('logout')"><LogOut :size="15" />退出</button>
         </div>
       </div>
+      <section v-if="updates && (updates.available || showResult)" class="panel update" role="status">
+        <div>
+          <h2 v-if="updates.available" class="teal">
+            <ArrowUpCircle :size="18" />发现新版本 {{ updates.latest }}
+          </h2>
+          <p v-if="checking">正在检查 GitHub 最新稳定版…</p>
+          <p v-else-if="checkError || updates.failed" class="bad">
+            {{ checkError || '检查更新失败，请稍后重试。' }}
+          </p>
+          <p v-else-if="!updates.available">当前已是最新版本</p>
+          <p v-if="updates.available && updates.portable" class="sub">
+            {{ updates.automatic
+              ? '停止服务后，运行 start.cmd 即可自动升级。'
+              : '自动升级已关闭。在服务电脑上停止服务后，运行 update.cmd 手动升级。' }}
+          </p>
+          <p v-else-if="updates.available" class="sub">请备份数据后，按源码部署方式更新服务。</p>
+          <span v-if="updates.checkedAt" class="sub">
+            上次成功检查 {{ new Date(updates.checkedAt).toLocaleString('zh-CN') }}
+          </span>
+        </div>
+        <div class="actions">
+          <a href="https://github.com/yaoxin940211/TVHub/releases/latest" target="_blank" rel="noopener">
+            查看更新日志<ExternalLink :size="14" />
+          </a>
+          <button v-if="!updates.available && !checking" aria-label="关闭提示" @click="showResult = false">
+            <X :size="15" />
+          </button>
+        </div>
+      </section>
       <div class="metrics" v-if="!['缓存设置', '运行状态', '客户端'].includes(view)">
         <section v-for="s in stats" :key="s[0]" class="panel">
           <span>{{ s[0] }}</span><b>{{ s[1] }}</b>
@@ -621,8 +677,27 @@ label select {
 .login h1 {
   margin-bottom: 5px;
 }
+.admin-heading,
 .tools {
   flex-wrap: wrap;
+}
+.update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px 20px;
+}
+.update h2 {
+  font-size: 15px;
+}
+.update p.sub {
+  margin: 4px 0;
+}
+.update a {
+  color: var(--accent);
+  font-size: 13px;
 }
 .actions {
   gap: 10px;
