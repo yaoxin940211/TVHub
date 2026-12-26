@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { createZip } from './zip.mjs'
 import { createHash } from 'node:crypto'
 import {
   cpSync,
@@ -51,7 +51,7 @@ try {
       },
     })
   }
-  execFileSync('tar.exe', ['-a', '-cf', archive, name], { cwd: stage, stdio: 'inherit' })
+  createZip(stage, archive, name)
   const hash = createHash('sha256')
     .update(readFileSync(join(stage, archive)))
     .digest('hex')

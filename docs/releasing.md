@@ -6,7 +6,7 @@ Git 保存代码、锁文件、测试和文档。压缩包作为发布附件单�
 
 ## 通过 PR 更新版本
 
-所有改动通过 PR 合入 `main`。新建或更新 PR 时，GitHub Actions 的 `TVHub Windows CI` 会在 Windows x64 上安装依赖、运行测试、检查类型、构建并试打包。合并前检查运行结果。PR 不会发布附件。
+所有改动通过 PR 合入 `main`。新建或更新 PR 时，GitHub Actions 的 `TVHub Windows CI` 会在 Windows x64 上安装依赖、运行测试、检查类型、构建并试打包。该检查通过后，仓库所有者才可合并。PR 不会发布附件。
 
 要发布补丁版本（例如从 v1.0.0 升到 v1.0.1），在干净的工作目录中执行以下命令。新增兼容功能用 `minor`，破坏兼容性的变更用 `major`。
 
@@ -51,7 +51,7 @@ git push origin refs/tags/v1.0.1
 
 ## 本地构建发布附件
 
-在干净的 Windows x64 检出目录中使用 Node.js 22.16+，确保 `node.exe` 同目录有 `LICENSE`，并且 `tar.exe`、可独立运行的 `ffmpeg.exe` 和 `ffprobe.exe` 都在 PATH 中。
+在干净的 Windows x64 检出目录中使用 Node.js 22.16+，确保 `node.exe` 同目录有 `LICENSE`，并且可独立运行的 `ffmpeg.exe` 和 `ffprobe.exe` 都在 PATH 中。打包优先使用 `%ProgramFiles%\7-Zip\7z.exe`，未安装时使用 PATH 中的 `tar.exe`。
 
 ```powershell
 npm ci

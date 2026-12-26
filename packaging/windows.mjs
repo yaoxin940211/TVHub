@@ -19,6 +19,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { output, tag } from './version.mjs'
+import { createZip } from './zip.mjs'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('打包需要 Windows x64 版 Node.js')
@@ -101,7 +102,7 @@ async function archive(edition) {
   const name = 'TVHub-' + tag + '-Windows-x64-' + edition + '.zip'
   const file = join(temp, name)
   console.log('正在压缩', name)
-  execFileSync('tar.exe', ['-a', '-cf', name, 'TVHub'], { cwd: temp, stdio: 'inherit' })
+  createZip(temp, name, 'TVHub')
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file)) hash.update(chunk)
   renameSync(file, join(output, name))
