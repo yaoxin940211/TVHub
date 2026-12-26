@@ -70,7 +70,7 @@ $env:PORT = '3100'
 | `npm run serve` | 使用已有前端构建启动服务。 |
 | `npm run release` | 在 Windows x64 上执行测试、构建并生成 Lite 便携包、源码包和 SHA-256 校验文件。 |
 
-发布附件与 Git 标签分开管理。首次推送、校验和后续版本操作见[发布指南](docs/releasing.md)。
+对 `main` 的改动通过 PR 合入。GitHub Actions 自动测试并试打包，推送与项目版本一致的 `v` 标签后自动发布。版本更新、打标签和本地验证步骤见[发布指南](docs/releasing.md)。
 
 ## 来源与第三方组件
 
