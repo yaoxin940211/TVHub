@@ -20,11 +20,13 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { output, tag } from './version.mjs'
 import { createZip } from './zip.mjs'
+import { ensureFFmpeg, runtime as sourceRuntime } from './ffmpeg.mjs'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('打包需要 Windows x64 版 Node.js')
-const probe = execFileSync('where.exe', ['ffprobe.exe'], { encoding: 'utf8' }).split(/\r?\n/)[0]
-const ffmpeg = execFileSync('where.exe', ['ffmpeg.exe'], { encoding: 'utf8' }).split(/\r?\n/)[0]
+await ensureFFmpeg()
+const probe = join(sourceRuntime, 'ffprobe.exe')
+const ffmpeg = join(sourceRuntime, 'ffmpeg.exe')
 mkdirSync(output, { recursive: true })
 const temp = mkdtempSync(join(output, '.build-'))
 const app = join(temp, 'TVHub')

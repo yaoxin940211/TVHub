@@ -8,9 +8,10 @@
     "node": ">=22.16"
   },
   "scripts": {
-    "start": "npm run build && tsx src/server.ts",
-    "test": "tsx --test --test-concurrency=4 test/*.test.ts",
-    "serve": "tsx src/server.ts",
+    "start": "npm run build && npm run serve --",
+    "setup:ffmpeg": "node packaging/ffmpeg.mjs",
+    "test": "node packaging/ffmpeg.mjs && tsx --test --test-concurrency=4 test/*.test.ts test/*.test.mjs",
+    "serve": "node packaging/ffmpeg.mjs && tsx src/server.ts",
     "build": "vue-tsc --noEmit && vite build",
     "pack:win": "npm run build && node packaging/windows.mjs",
     "pack:source": "node packaging/source.mjs",

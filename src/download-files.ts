@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { ffprobe } from './ffmpeg.ts'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { lstatSync, mkdirSync } from 'node:fs'
 import { statfs } from 'node:fs/promises'
@@ -85,7 +86,7 @@ export async function verifyVideo(
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const child = spawn(
-      'ffprobe',
+      ffprobe,
       [
         '-v',
         'error',

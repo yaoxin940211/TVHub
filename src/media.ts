@@ -1,4 +1,5 @@
 import { shareMedia } from './shared-fetch.ts'
+import { ffprobe } from './ffmpeg.ts'
 import { meter } from './traffic.ts'
 import { warmed } from './measure.ts'
 import { deviceName, trackStream } from './runtime.ts'
@@ -46,7 +47,7 @@ export function rewrite(
 export function inspect(bytes: Buffer) {
   return new Promise<{ width: number; height: number; codec: string; hdr: boolean }>((resolve, reject) => {
     const p = spawn(
-      'ffprobe',
+      ffprobe,
       [
         '-loglevel',
         'error',

@@ -51,7 +51,9 @@ git push origin refs/tags/v1.0.1
 
 ## 本地构建发布附件
 
-在干净的 Windows x64 检出目录中使用 Node.js 22.16+，确保 `node.exe` 同目录有 `LICENSE`，并且可独立运行的 `ffmpeg.exe` 和 `ffprobe.exe` 都在 PATH 中。打包优先使用 `%ProgramFiles%\7-Zip\7z.exe`，未安装时使用 PATH 中的 `tar.exe`。
+在干净的 Windows x64 检出目录中使用 Node.js 22.16+，确保 `node.exe` 同目录有 `LICENSE`。打包优先使用 `%ProgramFiles%\7-Zip\7z.exe`，未安装时使用 PATH 中的 `tar.exe`。
+
+本地和 GitHub Actions 共用 [FFmpeg 安装脚本](../packaging/ffmpeg.mjs)。测试和便携版打包会检查项目 `runtime/` 下的两个 EXE，需要下载时使用 Windows 自带的 `curl.exe` 和 `tar.exe`。可提前运行 `npm run setup:ffmpeg`。升级 FFmpeg 时同时更新脚本中的版本、压缩包及两个 EXE 的 SHA-256。根目录的 `runtime/` 不进入 Git 或源码包。
 
 ```powershell
 npm ci
