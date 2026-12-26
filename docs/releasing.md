@@ -45,7 +45,7 @@ git tag -a v1.0.1 origin/main -m "TVHub v1.0.1"
 git push origin refs/tags/v1.0.1
 ```
 
-推送 `v` 加数字开头的标签会触发 GitHub Actions。标签须等于 `v` 加 `package.json` 中的版本号，提交须已进入 `main`。工作流重新运行测试和打包，校验两个 ZIP 的 SHA-256，再创建 GitHub Release，自动生成发布说明并上传下列四个附件。带预发布后缀的版本（例如 `v1.1.0-rc.1`）会标为预发布。
+推送 `v` 加数字开头的标签会触发 GitHub Actions。标签须等于 `v` 加 `package.json` 中的版本号，提交须已进入 `main`。工作流重新运行测试和打包，校验三个 ZIP 的 SHA-256，再创建 GitHub Release，自动生成发布说明并上传下列六个附件。带预发布后缀的版本（例如 `v1.1.0-rc.1`）会标为预发布。
 
 在仓库的 Actions 页面查看运行结果，在 Releases 页面核对附件。失败时先检查日志和是否已生成草稿。修复代码请走新的 PR，已发布的标签不要移动或覆盖。
 
@@ -58,14 +58,16 @@ npm ci
 npm run release
 ```
 
-版本号取自 `package.json`。例如，v1.0.0 的附件位于 `release/v1.0.0/`，上传时只选下列四个文件。
+版本号取自 `package.json`。例如，v1.1.0 的附件位于 `release/v1.1.0/`，上传时只选下列六个文件。
 
 | 文件 | 内容 |
 | --- | --- |
-| `TVHub-v1.0.0-Windows-x64-Lite.zip` | Windows 便携版，含运行时、前端、服务端、启动脚本和第三方声明 |
-| `TVHub-v1.0.0-Windows-x64-Lite.zip.sha256` | 便携版校验值 |
-| `TVHub-v1.0.0-Source.zip` | 项目源码、资源、文档、测试和打包脚本 |
-| `TVHub-v1.0.0-Source.zip.sha256` | 源码包校验值 |
+| `TVHub-v1.1.0-Windows-x64-Lite.zip` | Windows 便携版，含运行时、前端、服务端、启动脚本和第三方声明 |
+| `TVHub-v1.1.0-Windows-x64-Lite.zip.sha256` | 便携版校验值 |
+| `TVHub-v1.1.0-Windows-x64-Updater.zip` | 旧版用户首次安装升级工具用，直接解压至 start.cmd 旁 |
+| `TVHub-v1.1.0-Windows-x64-Updater.zip.sha256` | 升级工具校验值 |
+| `TVHub-v1.1.0-Source.zip` | 项目源码、资源、文档、测试和打包脚本 |
+| `TVHub-v1.1.0-Source.zip.sha256` | 源码包校验值 |
 
 单独构建可使用 `npm run pack:win` 或 `npm run pack:source`。新增顶层文件或目录后，检查 [source.mjs](../packaging/source.mjs) 的收录规则。相同版本重新打包会替换同名文件。
 
@@ -73,11 +75,11 @@ npm run release
 
 ## 验证附件
 
-在根目录运行以下命令，核对两个 ZIP 与各自的 SHA-256 文件。若只下载了其中一个包，在下载目录中使用 `Get-FileHash -Algorithm SHA256 文件名`，与相应校验文件的第一列比较。
+在根目录运行以下命令，核对三个 ZIP 与各自的 SHA-256 文件。若只下载了其中一个包，在下载目录中使用 `Get-FileHash -Algorithm SHA256 文件名`，与相应校验文件的第一列比较。
 
 ```powershell
 $tag = 'v' + (Get-Content -Raw package.json | ConvertFrom-Json).version
-foreach ($edition in 'Source', 'Windows-x64-Lite') {
+foreach ($edition in 'Source', 'Windows-x64-Lite', 'Windows-x64-Updater') {
     $zip = "release/$tag/TVHub-$tag-$edition.zip"
     $expected = (Get-Content -Raw "$zip.sha256" -ErrorAction Stop).Split(' ')[0]
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip -ErrorAction Stop).Hash

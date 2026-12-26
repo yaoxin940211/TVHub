@@ -63,6 +63,8 @@ jobs:
             release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Source.zip.sha256
             release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Lite.zip
             release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Lite.zip.sha256
+            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Updater.zip
+            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Updater.zip.sha256
 
   publish:
     if: github.event_name == 'push' && !github.event.deleted
@@ -83,7 +85,7 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           files=()
-          for edition in Source Windows-x64-Lite; do
+          for edition in Source Windows-x64-Lite Windows-x64-Updater; do
             zip="TVHub-$tag-$edition.zip"
             tr -d '\r' < "$zip.sha256" | sha256sum --check -
             files+=("$zip" "$zip.sha256")
