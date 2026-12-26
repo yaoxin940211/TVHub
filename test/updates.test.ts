@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { once } from 'node:events'
+import express from 'express'
 import pkg from '../package.json' with { type: 'json' }
-import { createUpdateChecker, newerStable } from '../src/updates.ts'
+import { createUpdateChecker, installUpgrade, newerStable } from '../src/updates.ts'
 
 const releases = 'https://github.com/yaoxin940211/TVHub/releases'
 
@@ -54,4 +56,54 @@ test('忽略预发布、非本仓库的跳转和异常响应', async () => {
     assert.equal(result.available, false)
     assert.equal(result.checkedAt, 0)
   }
+})
+
+test('一键升级仅接受本机便携版已确认的新版本，准备失败允许重试，准备完成后才停服', async (t) => {
+  const status = createUpdateChecker().status
+  const app = express()
+  app.use(express.json(), (req, res, next) => {
+    res.locals.local = !req.get('test-lan')
+    next()
+  })
+  let stops = 0
+  let ready!: () => void
+  let failed!: () => void
+  const preparing = installUpgrade(app, status, () => stops++, (tag, onReady, onFailure) => {
+    assert.equal(tag, 'v9.0.0')
+    ready = onReady
+    failed = onFailure
+  })
+  const server = app.listen(0, '127.0.0.1')
+  t.after(() => { server.close() })
+  await once(server, 'listening')
+  const addr = server.address()
+  assert.ok(addr && typeof addr !== 'string')
+  const post = async (version = 'v9.0.0', lan = false) => {
+    const response = await fetch('http://127.0.0.1:' + addr.port + '/api/admin/upgrade', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'test-lan': lan ? '1' : '' },
+      body: JSON.stringify({ version }),
+    })
+    return response.status
+  }
+  status.portable = false
+  assert.equal(await post(), 403)
+  status.portable = true
+  assert.equal(await post(), 409)
+  status.available = true
+  status.latest = 'v9.0.0'
+  assert.equal(await post(undefined, true), 403)
+  assert.equal(await post('v8.0.0'), 409)
+  status.failed = true
+  assert.equal(await post(), 409)
+  status.failed = false
+  assert.equal(await post(), 202)
+  assert.equal(preparing(), true)
+  assert.equal(await post(), 409)
+  failed()
+  assert.equal(preparing(), false)
+  assert.equal(await post(), 202)
+  assert.equal(stops, 0)
+  ready()
+  assert.equal(stops, 1)
 })

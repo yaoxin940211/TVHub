@@ -27,8 +27,8 @@ function Save-Asset($tag, $name, $destination, $timeout) {
     }
 }
 
-function Assert-Update($action, $expected) {
-    $result = Invoke-PortableUpdate $installed $action
+function Assert-Update($action, $expected, $tag = 'v1.0.10') {
+    $result = Invoke-PortableUpdate $installed $action 123 $tag
     if ($result -ne $expected) { throw "$action returned $result instead of $expected" }
     Assert-File 'data\tvhub.db' 'original'
     Assert-File 'downloads\movie.mp4' 'original'
@@ -51,7 +51,20 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 Assert-Update Check 0
 Assert-File 'runtime\server.cjs' 'original'
+$events = [Collections.Generic.List[string]]::new()
+function Wait-ForServerExit($root, $serverId) {
+    if ($serverId -ne 123) { throw 'Wrong process' }
+    $events.Add('stop')
+}
+function Start-PortableServer($root) {
+    $version = Get-InstalledTag $root
+    $events.Add($version)
+    if ($version -eq 'v1.0.10' -and $failLaunch) { throw 'Startup failed' }
+}
+Assert-Update Web 1 'v1.0.11'
 $corrupt = $true
+Assert-Update Web 1
+if ($events.Count) { throw 'Stopped before checking the release and checksum' }
 Assert-Update Startup 1
 Assert-File 'runtime\server.cjs' 'original'
 $corrupt = $false
@@ -59,6 +72,16 @@ $busy = [IO.File]::OpenRead((Join-Path $installed 'stop.cmd'))
 try { Assert-Update Install 1 } finally { $busy.Dispose() }
 Assert-File 'runtime\server.cjs' 'original'
 Assert-File 'dist\index.html' 'original'
+$failLaunch = $true
+Assert-Update Web 1
+if (($events -join ',') -ne 'stop,v1.0.10,v1.0.9') { throw 'Did not restart original version' }
+Assert-File 'runtime\server.cjs' 'original'
+$events.Clear()
+$failLaunch = $false
+Assert-Update Web 0
+if (($events -join ',') -ne 'stop,v1.0.10') { throw 'Did not restart updated version' }
+Write-Fixture $installed 'README.txt' 'TVHub v1.0.9 Windows'
+Write-Fixture $installed 'runtime\server.cjs' 'original'
 Assert-Update Startup 0
 Assert-File 'runtime\server.cjs' 'new'
 Assert-File 'start.cmd' 'new "PORT=3100"'

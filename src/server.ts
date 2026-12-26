@@ -2,7 +2,7 @@ import { installAssets, catalogJson } from './assets.ts'
 import { subscriptions } from './subscriptions.ts'
 import { installPlayback } from './playback-api.ts'
 import { installMonitor } from './monitor.ts'
-import { createUpdateChecker } from './updates.ts'
+import { createUpdateChecker, installUpgrade } from './updates.ts'
 import { installRuntime } from './runtime.ts'
 import { startCatalog, readCatalog, maintenance, setCatalogPressure } from './catalog.ts'
 import express from 'express'
@@ -63,7 +63,14 @@ app.use((req, res, next) => {
   next()
 })
 installRuntime(app, setCatalogPressure)
-app.get('/api/status', (_req, res) => res.json({ api: 2, service: 'TVHub', local: res.locals.local }))
+app.get('/api/status', (_req, res) =>
+  res.json({
+    api: 2,
+    service: 'TVHub',
+    local: res.locals.local,
+    ...(res.locals.local && { version: updates.status.current, upgrading: upgrading() }),
+  }),
+)
 app.get('/api/channels', (_req, res) =>
   catalogJson(res, { ...status(), local: res.locals.local, rows: catalog() }),
 )
@@ -76,6 +83,10 @@ installVod(app, videoCache, downloads.localFile)
 installPlayback(app, videoCache)
 installMonitor(app, videoCache, downloads)
 const updates = createUpdateChecker()
+const upgrading = installUpgrade(app, updates.status, () => {
+  server.close(() => process.exit(0))
+  setTimeout(() => process.exit(0), 3000).unref()
+})
 app.post('/api/admin/updates', async (_req, res) => {
   res.json(await updates.check())
 })
@@ -91,6 +102,7 @@ app.get('/api/admin', async (_req, res) => {
   res.json({
     cache: videoCache.status(),
     updates: updates.status,
+    local: res.locals.local,
     sources: db
       .prepare(
         `SELECT s.id,title,kind,CASE WHEN kind='inline' THEN '' ELSE address END AS address,enabled,updated,error,count,

@@ -1,4 +1,9 @@
 import pkg from '../package.json' with { type: 'json' }
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Express } from 'express'
 
 const releases = 'https://github.com/yaoxin940211/TVHub/releases'
 
@@ -58,3 +63,59 @@ export function createUpdateChecker(request = fetch) {
 }
 
 export type UpdateStatus = ReturnType<typeof createUpdateChecker>['status']
+
+// A detached cmd launcher keeps PowerShell alive after the server exits.
+// Only pass server-generated arguments to the shell.
+function prepareUpgrade(tag: string, ready: () => void, failed: () => void) {
+  if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw Error('版本号无效')
+  const shell = join(process.env.SystemRoot!, 'System32/cmd.exe')
+  const id = randomUUID()
+  const signal = join('data', '.upgrade-' + id)
+  const child = spawn(shell, ['/d', '/c', '.\\update.cmd', '/web', String(process.pid), tag, id], {
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+  })
+  // A detached Windows console cannot reliably share the old server's stdout.
+  const timer = setInterval(() => {
+    if (!existsSync(signal)) return
+    clearInterval(timer)
+    ready()
+  }, 500)
+  function finish() {
+    clearInterval(timer)
+    child.off('close', finish)
+    failed()
+  }
+  child.once('close', finish)
+  child.once('error', finish)
+}
+
+export function installUpgrade(
+  app: Express,
+  status: UpdateStatus,
+  shutdown: () => void,
+  prepare = prepareUpgrade,
+) {
+  let preparing = false
+  app.post('/api/admin/upgrade', (req, res) => {
+    if (!res.locals.local || !status.portable) {
+      return res.status(403).json({ error: '请在运行 Windows 便携版的服务电脑上升级' })
+    }
+    if (preparing) return res.status(409).json({ error: '正在升级，请勿重复操作' })
+    if (!status.available || status.failed || req.body?.version !== status.latest) {
+      return res.status(409).json({ error: '请重新检查更新后再升级' })
+    }
+    preparing = true
+    try {
+      prepare(status.latest, shutdown, () => {
+        preparing = false
+      })
+      res.status(202).json({ ok: true })
+    } catch {
+      preparing = false
+      res.status(500).json({ error: '无法启动升级工具，请检查便携版文件' })
+    }
+  })
+  return () => preparing
+}
