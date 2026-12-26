@@ -4,30 +4,54 @@
 
 Git 保存代码、锁文件、测试和文档。压缩包作为发布附件单独上传。以下命令在项目根目录的 PowerShell 中运行。
 
-## 首次推送
+## 通过 PR 更新版本
 
-在 GitHub、GitLab、Gitee 或其他平台创建空仓库，跳过自动创建 README、许可证和忽略文件。先核对当前分支、提交作者、标签与已有远程地址。
+所有改动通过 PR 合入 `main`。新建或更新 PR 时，GitHub Actions 的 `TVHub Windows CI` 会在 Windows x64 上安装依赖、运行测试、检查类型、构建并试打包。该检查通过后，仓库所有者才可合并。PR 不会发布附件。
 
-```powershell
-git status -sb
-git log -1 --format=fuller
-git tag -n
-git remote -v
-```
-
-如果还没有 `origin`，把下面的地址换成平台提供的 HTTPS 或 SSH 地址。使用已有的 `origin` 时跳过第一行。
+要发布补丁版本（例如从 v1.0.0 升到 v1.0.1），在干净的工作目录中执行以下命令。新增兼容功能用 `minor`，破坏兼容性的变更用 `major`。
 
 ```powershell
-git remote add origin https://example.com/owner/TVHub.git
-git push -u origin main
-git push origin v1.0.0
+git switch main
+git pull --ff-only origin main
+git switch -c release/v1.0.1
+npm version patch --no-git-tag-version
 ```
 
-如果远程已有提交，先获取并检查历史，再决定如何合并。请勿强制覆盖。推送标签后，在平台的发布页面选择已有标签，填写[版本记录](../CHANGELOG.md)中对应版本的内容，再上传附件。
+在 [CHANGELOG.md](../CHANGELOG.md) 中补充日期、改动和升级说明，然后提交并推送分支。
 
-## 构建发布附件
+```powershell
+git add package.json package-lock.json CHANGELOG.md
+git diff --cached
+git commit -m "准备发布 TVHub v1.0.1"
+git push -u origin release/v1.0.1
+```
 
-在干净的 Windows x64 检出目录中使用 Node.js 22.16+，确保 `node.exe` 同目录有 `LICENSE`，并且 `tar.exe`、可独立运行的 `ffmpeg.exe` 和 `ffprobe.exe` 都在 PATH 中。
+在 GitHub 创建指向 `main` 的 PR，标题写明版本号。确认检查通过后合并。
+
+## 推送标签自动发布
+
+获取 PR 合入后的提交，核对版本号和提交内容。若之后又有别的 PR 合入，请选定要发布的合并提交，避免带入后续改动。
+
+```powershell
+git fetch origin main
+git log -1 --oneline origin/main
+git show origin/main:package.json
+```
+
+确认 `origin/main` 是要发布的提交后再执行以下命令。请将示例版本替换为本次版本。
+
+```powershell
+git tag -a v1.0.1 origin/main -m "TVHub v1.0.1"
+git push origin refs/tags/v1.0.1
+```
+
+推送 `v` 加数字开头的标签会触发 GitHub Actions。标签须等于 `v` 加 `package.json` 中的版本号，提交须已进入 `main`。工作流重新运行测试和打包，校验两个 ZIP 的 SHA-256，再创建 GitHub Release，自动生成发布说明并上传下列四个附件。带预发布后缀的版本（例如 `v1.1.0-rc.1`）会标为预发布。
+
+在仓库的 Actions 页面查看运行结果，在 Releases 页面核对附件。失败时先检查日志和是否已生成草稿。修复代码请走新的 PR，已发布的标签不要移动或覆盖。
+
+## 本地构建发布附件
+
+在干净的 Windows x64 检出目录中使用 Node.js 22.16+，确保 `node.exe` 同目录有 `LICENSE`，并且可独立运行的 `ffmpeg.exe` 和 `ffprobe.exe` 都在 PATH 中。打包优先使用 `%ProgramFiles%\7-Zip\7z.exe`，未安装时使用 PATH 中的 `tar.exe`。
 
 ```powershell
 npm ci
@@ -63,19 +87,3 @@ foreach ($edition in 'Source', 'Windows-x64-Lite') {
 ```
 
 解压到空目录试运行便携版，确认首页、`/vod`、`/admin` 和 `/api/status` 能访问。已有实例运行时可先设置 `$env:PORT = '3100'` 和 `$env:TVHUB_LOCAL_ONLY = '1'`，在同一终端执行解压目录内的 `.\start.cmd`。
-
-## 后续版本
-
-以补丁版本为例，先提交功能改动，在干净的 `main` 分支上运行 `npm version patch --no-git-tag-version`，同步更新 `package.json` 和锁文件。在 `CHANGELOG.md` 中补充日期、改动和升级说明。完成构建与验证后，检查差异，再提交并创建附注标签。
-
-```powershell
-$tag = 'v' + (Get-Content -Raw package.json | ConvertFrom-Json).version
-git add package.json package-lock.json CHANGELOG.md
-git diff --cached
-git commit -m "发布 TVHub $tag"
-git tag -a $tag -m "TVHub $tag"
-git push origin main
-git push origin $tag
-```
-
-在平台上为新标签创建发布，上传刚验证过的对应版本附件。

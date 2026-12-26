@@ -1,0 +1,94 @@
+name: TVHub
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request' || !github.event.deleted
+    name: TVHub Windows CI
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Check release tag and commit
+        if: github.event_name == 'push'
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -cnotmatch '^\d+\.\d+\.\d+(-[\w.-]+)?$') {
+            throw "Tag must match package.json (v$version)"
+          }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Tag must point to a commit on main' }
+
+      - name: Install static FFmpeg and FFprobe
+        run: |
+          $name = 'ffmpeg-8.0.1-essentials_build'
+          $zip = "$env:RUNNER_TEMP/$name.zip"
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/$name.zip" -OutFile $zip -MaximumRetryCount 3
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673') {
+            throw 'FFmpeg checksum mismatch'
+          }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP/$name/bin" >> $env:GITHUB_PATH
+
+      - run: npm ci
+      - name: Test, build and package
+        run: npm run release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: release
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          path: |
+            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Source.zip
+            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Source.zip.sha256
+            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Lite.zip
+            release/${{ github.ref_name }}/TVHub-${{ github.ref_name }}-Windows-x64-Lite.zip.sha256
+
+  publish:
+    if: github.event_name == 'push' && !github.event.deleted
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+
+      - name: Verify archives and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          files=()
+          for edition in Source Windows-x64-Lite; do
+            zip="TVHub-$tag-$edition.zip"
+            tr -d '\r' < "$zip.sha256" | sha256sum --check -
+            files+=("$zip" "$zip.sha256")
+          done
+          flags=()
+          if [[ "$tag" == *-* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "TVHub $tag" --generate-notes "${flags[@]}" "${files[@]}"
