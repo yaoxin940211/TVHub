@@ -154,6 +154,10 @@ function search(event?: KeyboardEvent) {
   page.value = 1
   void load()
 }
+function clearSearch() {
+  draft.value = ''
+  search()
+}
 watch([category, sort, year, area], () => {
   window.clearTimeout(timer)
   page.value = 1
@@ -255,7 +259,7 @@ onBeforeUnmount(() => {
               @keydown.enter="search"
               @keydown.esc="draft = ''"
             />
-            <button v-if="draft" type="button" aria-label="清空搜索框" @click="draft = ''">
+            <button v-if="draft" type="button" aria-label="清空搜索框" @click="clearSearch">
               <X :size="16" />
             </button>
           </div>
