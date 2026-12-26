@@ -102,7 +102,8 @@ async function archive(edition) {
   const name = 'TVHub-' + tag + '-Windows-x64-' + edition + '.zip'
   const file = join(temp, name)
   console.log('正在压缩', name)
-  createZip(temp, name, 'TVHub')
+  if (edition === 'Updater') createZip(app, file, 'update.cmd', 'update.ps1')
+  else createZip(temp, name, 'TVHub')
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(file)) hash.update(chunk)
   renameSync(file, join(output, name))
@@ -115,6 +116,8 @@ try {
   copyFileSync(ffmpeg, join(runtime, 'ffmpeg.exe'))
   cpSync('dist', join(app, 'dist'), { recursive: true })
   windowsText('start.cmd', read('packaging/start.cmd'))
+  windowsText('update.cmd', read('packaging/update.cmd'))
+  windowsText('update.ps1', '\ufeff' + read('packaging/update.ps1'))
   windowsText('stop.cmd', read('stop.cmd'))
   windowsText('README.txt', '\ufeff' + read('packaging/README.txt').replace('TVHub ', 'TVHub ' + tag + ' '))
   notices()
@@ -138,6 +141,7 @@ try {
     format: 'cjs',
     outfile: join(runtime, 'catalog-worker.cjs'),
   })
+  await archive('Updater')
   await archive('Lite')
   if (process.argv.includes('--with-data')) {
     console.log('生成脱敏片库快照，包含本机所有订阅来源，请勿公开。')

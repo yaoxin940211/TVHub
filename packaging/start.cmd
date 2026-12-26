@@ -9,9 +9,17 @@ set "NODE_OPTIONS="
 set "NODE_PATH="
 set "OPEN=--open"
 if defined TVHUB_NO_BROWSER set "OPEN="
-".\runtime\node.exe" --disable-warning=ExperimentalWarning ".\runtime\server.cjs" %OPEN%
-if errorlevel 1 (
-  echo TVHub failed to start. Check the message above and README.txt.
-  pause
-  exit /b 1
+rem Parse the rest before the updater can replace this file.
+(
+  if not "%TVHUB_AUTO_UPDATE%"=="0" (
+    call ".\update.cmd" /auto
+    if errorlevel 2 exit /b 1
+  )
+  ".\runtime\node.exe" --disable-warning=ExperimentalWarning ".\runtime\server.cjs" %OPEN%
+  if errorlevel 1 (
+    echo TVHub failed to start. Check the message above and README.txt.
+    pause
+    exit /b 1
+  )
+  exit /b 0
 )
