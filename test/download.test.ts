@@ -1,7 +1,7 @@
 import { rm } from 'node:fs/promises'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { listenOnLoopback } from './helpers/listen.ts'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -306,8 +306,7 @@ test('下载队列仅限本机，按片库选集去重，并发上限、暂停�
         active--
       }
     })
-    const server = app.listen(0, '127.0.0.1')
-    await once(server, 'listening')
+    const server = await listenOnLoopback(app)
     const addr = server.address()
     assert(addr && typeof addr !== 'string')
     const url = 'http://127.0.0.1:' + addr.port + '/api/downloads'
@@ -355,4 +354,129 @@ test('下载队列仅限本机，按片库选集去重，并发上限、暂停�
   assert.equal(readFileSync(join(dir, jobs[0].file), 'utf8'), 'fixture')
   b.close()
   db.close()
+})
+
+test('字节范围只允许同文件连续偏移，拒绝不完整请求和受保护音轨', async () => {
+  const list =
+    '#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:200@10\nmovie.ts\n#EXTINF:2,\n#EXT-X-BYTERANGE:90\nmovie.ts\n#EXT-X-ENDLIST'
+  const url = 'https://example.org/video/movie.ts'
+  assert.deepEqual(parseDownloadList(list, base), {
+    format: 'mpegts',
+    pieces: [
+      { url, start: 10, length: 200 },
+      { url, start: 210, length: 90 },
+    ],
+  })
+  assert.throws(() => parseDownloadList(list.replace('200@10', '200'), base), /偏移/)
+  assert.throws(() => parseDownloadList(list.replace('movie.ts', 'other.ts'), base), /偏移/)
+  assert.throws(() => parseDownloadList(list.replace('200@10', '0@10'), base), /分片格式/)
+  const master =
+    '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="en",DEFAULT=YES,URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=2000,AUDIO="en"\nmain.m3u8'
+  assert.throws(
+    () => parseDownloadList(master.replace('audio.m3u8', 'http://localhost/audio.m3u8'), base),
+    /公网/,
+  )
+  const { planHls } = await import('../src/download-hls.ts')
+  await assert.rejects(
+    planHls(base, async (input) => ({
+      base: input,
+      body:
+        input === base
+          ? master
+          : input.endsWith('audio.m3u8')
+            ? '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="k"'
+            : list,
+    })),
+    /加密/,
+  )
+})
+
+test('真实 FFmpeg 将单文件 HLS 的字节范围与独立默认音轨合并，保留画面、音频及长度', async (t) => {
+  if (ffmpeg === 'ffmpeg' && spawnSync(ffmpeg, ['-version']).status !== 0) {
+    t.skip('缺少 FFmpeg')
+    return
+  }
+  const dir = temp(t)
+  const run = (...args: string[]) =>
+    execFileSync(ffmpeg, ['-nostdin', '-loglevel', 'error', ...args], { cwd: dir, windowsHide: true })
+  run(
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc2=size=128x72:rate=12',
+    '-t',
+    '6',
+    '-c:v',
+    'libx264',
+    '-threads',
+    '2',
+    '-g',
+    '12',
+    '-sc_threshold',
+    '0',
+    '-f',
+    'hls',
+    '-hls_time',
+    '1',
+    '-hls_list_size',
+    '0',
+    '-hls_flags',
+    'single_file',
+    'video.m3u8',
+  )
+  run(
+    '-f',
+    'lavfi',
+    '-i',
+    'sine=frequency=440:sample_rate=44100',
+    '-t',
+    '6',
+    '-c:a',
+    'aac',
+    '-f',
+    'hls',
+    '-hls_list_size',
+    '0',
+    '-hls_time',
+    '2',
+    'audio.m3u8',
+  )
+  const master =
+    '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="dub",NAME="alt",URI="ignore.m3u8"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="dub",NAME="original",DEFAULT=YES,URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,AUDIO="dub"\nvideo.m3u8'
+  let ranges = 0
+  const get: FetchMedia = async (url, _signal, range) => {
+    if (url === base) return new Response(master)
+    const file = url.split('/').pop()!
+    const bytes = readFileSync(join(dir, file))
+    if (file === 'video.ts') assert(range)
+    if (!range) return new Response(bytes)
+    const [, from, to] = range.match(/^bytes=(\d+)-(\d+)$/)!
+    ranges++
+    return new Response(bytes.subarray(+from, +to + 1), {
+      status: 206,
+      headers: { 'content-range': 'bytes ' + from + '-' + to + '/' + bytes.length },
+    })
+  }
+  let verified = false
+  await downloadMedia(
+    base,
+    join(dir, 'parts'),
+    join(dir, 'movie.mp4'),
+    new AbortController().signal,
+    () => {},
+    get,
+    {
+      id: 'phone-audio',
+      verify: true,
+      verified(v) {
+        assert.equal(v.height, 72)
+        assert(v.audio)
+        assert(Math.abs(v.duration - 6) < 0.4)
+        verified = true
+      },
+    },
+  )
+  assert(verified)
+  assert(ranges >= 3)
+  run('-i', 'movie.mp4', '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-')
 })

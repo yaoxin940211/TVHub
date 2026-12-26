@@ -26,7 +26,7 @@ const additionalDefaults = [
   ['量子', 'https://lzzyapi.com/api.php/provide/vod/'],
   ['厂长', 'https://api.changzhang.tv/api.php/provide/vod/'],
 ]
-export function initVod(db: DatabaseSync) {
+export function initVod(db: DatabaseSync, defaults = true) {
   db.exec('BEGIN IMMEDIATE')
   try {
     const first = !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vod'").get()
@@ -48,6 +48,10 @@ export function initVod(db: DatabaseSync) {
   remote TEXT NOT NULL,kind TEXT,reason TEXT,metadata TEXT,PRIMARY KEY(source,remote));
  CREATE TABLE IF NOT EXISTS vod_defaults(address TEXT PRIMARY KEY);
  `)
+    if (!defaults) {
+      db.exec('COMMIT')
+      return
+    }
     // Older databases already received the original set. Never restore a deleted source on restart.
     const add = db.prepare(`INSERT INTO sources(title,address,kind)
       SELECT ?,?,'vod' WHERE NOT EXISTS (
@@ -351,7 +355,7 @@ export async function syncVod(
         result = await (fetchPage === getPage ? pages.run(base, pressure, read) : read())
       } catch (e: any) {
         check()
-        if (i >= 3 || fetchPage !== getPage) throw Error('第 ' + page + ' 页：' + e.message)
+        if (i >= 3 || fetchPage !== getPage) throw Error('第 ' + page + ' 页：' + e.message, { cause: e })
         const delay = e.message.includes('429') ? 60000 : 2000 * 2 ** i
         nextRequest = Math.max(nextRequest, Date.now() + delay)
         await wait(delay)

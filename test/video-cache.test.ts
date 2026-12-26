@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { once } from 'node:events'
+import { listenOnLoopback } from './helpers/listen.ts'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import express from 'express'
@@ -38,11 +38,10 @@ test('点播分片重启后复用，直播、密钥和清单始终联网', async
       },
       cache,
     )
-    const server = app.listen(0, '127.0.0.1')
+    const server = await listenOnLoopback(app)
     t.after(() => {
       server.close()
     })
-    await once(server, 'listening')
     const addr = server.address()
     assert(addr && typeof addr !== 'string')
     const get = async (path: string) => (await fetch('http://127.0.0.1:' + addr.port + path)).text()

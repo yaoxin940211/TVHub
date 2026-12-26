@@ -1,0 +1,212 @@
+import { pathToFileURL } from 'node:url'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { expect, test as base } from '@playwright/test'
+import { join } from 'node:path'
+import { startPreview } from '../helpers/server'
+
+type Preview = Awaited<ReturnType<typeof startPreview>>
+const test = base.extend<object, { preview: Preview }>({
+  preview: [
+    async ({ browser }, use) => {
+      expect(browser.isConnected()).toBe(true)
+      const preview = await startPreview()
+      try {
+        await use(preview)
+      } finally {
+        await preview.close()
+      }
+    },
+    { scope: 'worker' },
+  ],
+  baseURL: async ({ preview }, use) => use(preview.url),
+  page: async ({ page, preview }, use) => {
+    const errors: string[] = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (m) => {
+      if (m.type() === 'error' && !m.text().includes('401 (Unauthorized)')) errors.push(m.text())
+    })
+    await page.route('**/*', (route) => {
+      const request = route.request()
+      if (new URL(request.url()).origin === preview.url) return route.continue()
+      errors.push('外部请求 ' + request.url())
+      return route.abort()
+    })
+    await use(page)
+    expect(errors).toEqual([])
+  },
+})
+
+test('开发服务器隔离账号和下载文件，未知接口返回 JSON', async ({ request }) => {
+  for (const path of ['/data/initial-admin.txt', '/downloads/.queue.db', '/.git/config']) {
+    expect((await request.get(path)).status()).toBe(404)
+  }
+  const missing = await request.get('/api/no-such-endpoint')
+  expect(missing.status()).toBe(404)
+  expect(missing.headers()['content-type']).toContain('application/json')
+})
+
+for (const [width, height] of [
+  [390, 844],
+  [820, 1180],
+  [1440, 900],
+]) {
+  test('搜索、筛选和页面宽度 ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    await page.goto('/')
+    await expect(page.locator('.poster')).toHaveCount(4)
+    const input = page.getByLabel('搜索片名、演员或导演')
+    await input.fill('星海')
+    await input.press('Enter')
+    await expect(page.locator('.poster')).toHaveCount(1)
+    await expect(page.locator('.poster')).toContainText('星海列车')
+    await page.getByLabel('年份').selectOption({ label: '2024' })
+    await expect(page.locator('.poster')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1)
+  })
+}
+
+test('播放页可以切换线路和分集', async ({ page }) => {
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
+  await page.goto(href!)
+  const video = page.locator('video').first()
+  await expect(video).toBeVisible()
+  await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(0)
+  const other = page.locator('.providers button:not(.chosen)').first()
+  const provider = await other.locator('strong').innerText()
+  await other.click()
+  await expect(page.locator('.providers .chosen')).toContainText(provider)
+  await page.locator('.episodes button').filter({ hasText: '第2集' }).first().click()
+  await expect(page.locator('.episodes .chosen')).toContainText('第2集')
+})
+
+test('切换直播频道并查看节目单', async ({ page }) => {
+  await page.goto('/?view=0')
+  const channel = page.locator('.station').filter({ hasText: '海湾频道' })
+  await expect(channel).toContainText('沿海漫步')
+  await channel.click()
+  await expect(channel).toHaveAttribute('aria-current', 'true')
+  await page.getByTitle('下一频道').click()
+  await expect(page.locator('.station.selected')).toContainText('山野频道')
+})
+
+test('管理员登录和退出只使用当前临时实例', async ({ page, preview }) => {
+  await page.goto('/admin')
+  const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '媒体管理' })).toBeVisible()
+  await page.getByRole('button', { name: '退出', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible()
+})
+
+test('下载队列按状态筛选并打开本地播放', async ({ page }) => {
+  await page.goto('/vod?downloads=1')
+  await expect(page.locator('.job')).toHaveCount(3)
+  await page.getByLabel('搜索下载任务').fill('暮色飞船')
+  await expect(page.locator('.job')).toHaveCount(1)
+  await page.getByRole('button', { name: '本地播放' }).click()
+  await expect(page.getByRole('dialog', { name: '本地播放' })).toBeVisible()
+  await page.getByLabel('关闭本地播放').click()
+  await expect(page.getByRole('dialog', { name: '本地播放' })).toBeHidden()
+})
+
+test('局域网视图仅显示手机保存，直接访问管理页不请求队列', async ({ page }) => {
+  let requests = 0
+  page.on('request', (r) => {
+    if (r.url().includes('/api/downloads')) requests++
+  })
+  await page.route('**/api/status', (r) => r.fulfill({ json: { api: 2, service: 'TVHub', local: false } }))
+  await page.setViewportSize({ width: 320, height: 680 })
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="星海列车"]').getAttribute('href')
+  await page.goto(href!)
+  const mobile = page.getByRole('button', { name: '下载到手机' })
+  await expect(mobile).toBeVisible()
+  await expect(page.getByRole('link', { name: '下载管理' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '下载视频' })).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321)
+  await page.goto('/vod?downloads=1')
+  await expect(page.getByText(/请在服务电脑上用/)).toBeVisible()
+  await expect(page.locator('.job')).toHaveCount(0)
+  expect(requests).toBe(0)
+})
+
+test.describe('触屏下载', () => {
+  test.use({ hasTouch: true, isMobile: true })
+  for (const [title, mode] of [
+    ['星海列车', 'direct'],
+    ['远山与河流', 'merge'],
+    ['暮色飞船', 'saved'],
+  ]) {
+    test('手机保存后离线播放 · ' + mode, async ({ page, browser, preview }) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.goto('/')
+      const href = await page.locator('.poster a[title="' + title + '"]').getAttribute('href')
+      await page.goto(href!)
+      const button = page.getByRole('button', { name: '下载到手机', exact: true })
+      await expect(button).toBeVisible()
+      const bounds = await button.boundingBox()
+      // Font widths vary across platforms. Check the label really fits on one line.
+      expect(
+        await button.evaluate((el) => {
+          const range = new Range()
+          range.selectNodeContents(el.lastChild!)
+          return range.getClientRects().length === 1 && el.scrollWidth <= el.clientWidth + 1
+        }),
+      ).toBe(true)
+      expect(bounds!.height).toBeLessThanOrEqual(48)
+      const response = page.waitForResponse(
+        (r) => r.url().endsWith('/api/phone-downloads') && r.request().method() === 'POST',
+      )
+      await button.tap()
+      const ticket = await (await response).json()
+      expect(ticket.mode).toBe(mode)
+      const dialog = page.getByRole('dialog', { name: '下载到手机' })
+      const save = dialog.getByRole('link', { name: '保存 MP4' })
+      await expect(save).toBeVisible({ timeout: 20000 })
+      expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+      const downloaded = page.waitForEvent('download')
+      await save.tap()
+      const file = await downloaded
+      expect(file.suggestedFilename()).toContain(title)
+      expect(file.suggestedFilename()).toMatch(/\.mp4$/)
+      // Windows WebKit can't read file: media under Playwright's non-ASCII test-name directory.
+      // The server fixture cleans this private staging directory after the browser closes.
+      const folder = mkdtempSync(join(preview.work, 'offline-'))
+      const dest = join(folder, 'movie.mp4')
+      await file.saveAs(dest)
+      if (mode === 'saved') {
+        const list = await (await page.request.get(preview.url + '/api/downloads')).json()
+        const job = list.jobs.find((x: { state: string }) => x.state === 'done')
+        expect(readFileSync(dest).equals(readFileSync(join(list.directory, job.file)))).toBe(true)
+      }
+      const offline = await browser.newContext({ offline: true })
+      try {
+        const player = await offline.newPage()
+        const html = join(folder, 'offline.html')
+        writeFileSync(html, '<video src="movie.mp4" muted autoplay playsinline></video>')
+        await player.goto(pathToFileURL(html).href)
+        const video = player.locator('video')
+        await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(0)
+        expect(await video.evaluate((v) => (v as HTMLVideoElement).duration)).toBeGreaterThan(30)
+        await video.evaluate((node) => {
+          const player = node as HTMLVideoElement
+          player.currentTime = 22
+        })
+        await expect
+          .poll(() =>
+            video.evaluate((node) => {
+              const player = node as HTMLVideoElement
+              return !player.seeking && player.currentTime >= 22
+            }),
+          )
+          .toBe(true)
+      } finally {
+        await offline.close()
+      }
+    })
+  }
+})

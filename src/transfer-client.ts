@@ -1,12 +1,17 @@
+import type { Queue } from './shared/downloads'
 import { ref } from 'vue'
 
-export const local = ref(['localhost', '127.0.0.1'].includes(location.hostname))
-if (location.hostname === 'tvhub.home') {
+export const local = ref(false)
+if (['localhost', '127.0.0.1', 'tvhub.home'].includes(location.hostname)) {
   // The domain is shared by the server and LAN viewers. Only the server can tell them apart.
   void fetch('/api/status')
     .then((response) => response.ok && response.json())
-    .then((status) => { local.value = status?.local === true })
-    .catch(() => { local.value = false })
+    .then((status) => {
+      local.value = status?.local === true
+    })
+    .catch(() => {
+      local.value = false
+    })
 }
 
 export function size(n: number) {
@@ -23,7 +28,7 @@ export function duration(seconds: number) {
   if (n < 3600) return Math.floor(n / 60) + ' 分钟' + (n % 60 ? ' ' + (n % 60) + ' 秒' : '')
   return Math.floor(n / 3600) + ' 小时 ' + Math.floor((n % 3600) / 60) + ' 分钟'
 }
-export async function transfers<T>(body?: object, signal?: AbortSignal): Promise<T> {
+export async function transfers(body?: object, signal?: AbortSignal): Promise<Queue> {
   const r = await fetch('/api/downloads', {
     signal,
     ...(body

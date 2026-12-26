@@ -1,30 +1,5 @@
-export type Preference = 'balanced' | 'smooth' | 'quality'
-export type Health = {
-  plays: number
-  failures: number
-  interruptions: number
-  stalls: number
-  switches: number
-  firstMs: number
-  success: number
-  smooth: number
-  height: number
-  updated: number
-  lastGood: number
-  lastBad: number
-}
-export type ProbeResult = {
-  ok: boolean
-  ms: number
-  speed?: number
-  height?: number
-  bitrate?: number
-  seconds?: number
-  cached?: number
-  error?: string
-  codec?: string
-  hdr?: boolean
-}
+import type { Health, Outcome, Preference, ProbeResult, Version } from './shared/playback.ts'
+export type { Health, Outcome, Preference, ProbeResult, Version } from './shared/playback.ts'
 export type QualityInput = {
   height?: number | null
   codec?: string | null
@@ -56,7 +31,6 @@ export function emptyHealth(): Health {
     lastBad: 0,
   }
 }
-export type Outcome = 'playing' | 'failure' | 'interruption' | 'stall' | 'switch'
 export function record(h: Health, event: Outcome, at: number, first = 0, height = 0) {
   const weight = h.plays + h.failures + h.interruptions < 3 ? 0.5 : 0.28
   if (event === 'switch') h.switches++
@@ -112,12 +86,11 @@ export function rank(input: QualityInput, mode: Preference = 'balanced', hevc = 
     (speed ? unit(speed / 5000000) * 5 : 0)
   )
 }
-export function labelQuality(height?: number | null, codec?: string | null, hdr?: boolean) {
+export function labelQuality(height?: number | null, codec?: string | null, hdr?: boolean | number) {
   return [height && (height >= 2160 ? '4K' : height + 'P'), codec === 'hevc' ? 'HEVC' : '', hdr ? 'HDR' : '']
     .filter(Boolean)
     .join(' · ')
 }
-export type Version = { audio?: string; edition?: string; kind?: string; resolution?: string; hdr?: boolean }
 export function versionOf(...values: (string | undefined)[]): Version {
   const text = values.filter(Boolean).join(' ').normalize('NFKC')
   const audio = /双语|国粤|粤国|双音轨|多音轨/.test(text)

@@ -1,13 +1,7 @@
 import { pressure } from './runtime.ts'
 
-export type TransferSettings = {
-  playbackFirst: boolean
-  limitKB: number
-  night: boolean
-  startHour: number
-  endHour: number
-  parallel: number
-}
+import type { TransferSettings } from './shared/downloads.ts'
+export type { TransferSettings } from './shared/downloads.ts'
 export const defaults: TransferSettings = {
   playbackFirst: false,
   limitKB: 0,

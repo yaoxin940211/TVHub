@@ -1,11 +1,10 @@
 import { bytes as traffic } from './runtime.ts'
-import { createHash } from 'node:crypto'
+import { DownloadBlocks, digest } from './download-blocks.ts'
 import { mkdir, readdir, readFile, rename, rm, stat, statfs, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Response } from 'undici'
 import type { FetchMedia } from './download-media.ts'
 
-const digest = (url: string) => createHash('sha256').update(url).digest('hex')
 type SavedList = { root: string; parts: string[]; pinned: boolean; at: number; init?: string }
 const GB = 1024 ** 3
 const block = 4 * 1024 ** 2
@@ -37,52 +36,9 @@ export class VideoCache {
   private warning = ''
   readonly ready: Promise<void>
 
-  private partial = new Map<
-    string,
-    Map<string, { job: string; path: string; start: number; end: number; total: number; mp4: boolean }>
-  >()
-  publish(job: string, url: string, path: string, start: number, size: number, total?: number) {
-    const key = digest(url)
-    let blocks = this.partial.get(key)
-    if (!blocks) this.partial.set(key, (blocks = new Map()))
-    blocks.set(job + '-' + start, { job, path, start, end: start + size, total: total || size, mp4: !!total })
-  }
-  unpublish(job: string) {
-    for (const [key, blocks] of this.partial) {
-      for (const [id, block] of blocks) if (block.job === job) blocks.delete(id)
-      if (!blocks.size) this.partial.delete(key)
-    }
-  }
-  private async inProgress(id: string, range?: string) {
-    const blocks = this.partial.get(id)
-    if (!blocks) return
-    const match = range?.match(/^bytes=(\d+)-(\d*)$/)
-    if (range && !match) return
-    const start = Number(match?.[1]) || 0
-    for (const item of blocks.values()) {
-      if (
-        (item.mp4 && !range) ||
-        start < item.start ||
-        start >= item.end ||
-        item.end - item.start > 48 * 1024 * 1024
-      )
-        continue
-      const end = match?.[2] ? Math.min(item.end, Number(match[2]) + 1) : item.end
-      if (end <= start) continue
-      const body = await readFile(item.path).catch(() => undefined)
-      if (!body || body.length !== item.end - item.start) return
-      this.hits++
-      traffic('cache', end - start)
-      return new Response(body.subarray(start - item.start, end - item.start), {
-        status: range ? 206 : 200,
-        headers: {
-          'content-length': String(end - start),
-          'accept-ranges': 'bytes',
-          ...(range ? { 'content-range': 'bytes ' + start + '-' + (end - 1) + '/' + item.total } : {}),
-        },
-      })
-    }
-  }
+  private readonly blocks = new DownloadBlocks()
+  publish = this.blocks.publish.bind(this.blocks)
+  unpublish = this.blocks.unpublish.bind(this.blocks)
   private manifests = new Map<string, SavedList>()
   private protectedParts = new Set<string>()
   private manifestTimer?: NodeJS.Timeout
@@ -525,9 +481,11 @@ export class VideoCache {
       const gen = this.generation
       await this.ready
       const id = digest(url)
-      if (this.partial.has(id)) {
-        const partial = await this.inProgress(id, range)
-        if (partial) return partial
+      const partial = await this.blocks.read(id, range)
+      if (partial) {
+        this.hits++
+        traffic('cache', Number(partial.headers.get('content-length')))
+        return partial
       }
       if (!this.limitGB || this.clearing) return get(url, signal, range)
       const part = this.byUrl.get(id)?.values().next().value

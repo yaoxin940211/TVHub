@@ -1,4 +1,4 @@
-import { build } from 'esbuild'
+import { bundleServer } from './bundle.mjs'
 import { execFileSync } from 'node:child_process'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
@@ -17,9 +17,8 @@ import {
 } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
 import { output, tag } from './version.mjs'
-import { createZip } from './zip.mjs'
+import { createZip } from './archive.mjs'
 import { ensureFFmpeg, runtime as sourceRuntime } from './ffmpeg.mjs'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
@@ -123,26 +122,7 @@ try {
   windowsText('stop.cmd', read('stop.cmd'))
   windowsText('README.txt', '\ufeff' + read('packaging/README.txt').replace('TVHub ', 'TVHub ' + tag + ' '))
   notices()
-  await build({
-    entryPoints: ['packaging/portable.cjs'],
-    bundle: true,
-    platform: 'node',
-    target: 'node22',
-    format: 'cjs',
-    // catalog.ts resolves the bundled worker beside __filename in CommonJS.
-    define: { 'import.meta.url': 'undefined' },
-    // node-cron's ESM build reads import.meta.url, unavailable in a CJS bundle.
-    alias: { 'node-cron': createRequire(import.meta.url).resolve('node-cron') },
-    outfile: join(runtime, 'server.cjs'),
-  })
-  await build({
-    entryPoints: ['src/catalog-worker.ts'],
-    bundle: true,
-    platform: 'node',
-    target: 'node22',
-    format: 'cjs',
-    outfile: join(runtime, 'catalog-worker.cjs'),
-  })
+  await bundleServer(runtime, true)
   await archive('Updater')
   await archive('Lite')
   if (process.argv.includes('--with-data')) {

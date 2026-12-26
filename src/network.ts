@@ -88,11 +88,25 @@ function createDispatcher(trustFakeIp: boolean, connections: number) {
     },
   })
 }
+type OfflineSource = (
+  url: string,
+  signal: AbortSignal,
+  range?: string,
+) => Promise<Awaited<ReturnType<typeof fetch>>>
+let offlineSource: OfflineSource | undefined
+export function useOfflineSource(source: OfflineSource) {
+  if (process.env.TVHUB_OFFLINE !== '1') throw Error('模拟数据仅用于离线模式')
+  offlineSource = source
+}
 export function remotePool(connections: number) {
   const dispatcher = createDispatcher(false, connections)
   const tunnel = process.env.TVHUB_TRUST_FAKE_IP === '1' ? createDispatcher(true, connections) : undefined
   return async function openRemote(input: string, signal: AbortSignal, range?: string) {
     let url = checkUrl(input)
+    if (process.env.TVHUB_OFFLINE === '1') {
+      if (!offlineSource) throw Error('离线模式已禁用外部请求')
+      return offlineSource(url, signal, range)
+    }
     for (let i = 0; i < 5; i++) {
       const target = new URL(url)
       const response = await fetch(url, {

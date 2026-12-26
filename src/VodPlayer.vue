@@ -4,7 +4,6 @@ import Hls from 'hls.js'
 import { local } from './transfer-client'
 import { bufferVod, defaultBuffer, type BufferSettings } from './vod-buffer'
 import {
-  bufferLeft,
   playbackMode,
   modeNames,
   rememberMode,
@@ -15,13 +14,15 @@ import {
 } from './playback-client'
 import { choices, variant, defaultEpisode, type Choice } from './vod-selection'
 import { versionTags, compatible } from './quality'
-import { prepareNext, nextPlan, type NextPlan } from './next-video'
+import { useNext } from './playback/use-next'
+import { recordProgress } from './playback/progress'
 import { read } from './vod-client'
 import { Settings2, Pin, Lock, Unlock } from '@lucide/vue'
 import { ArrowLeft, Heart, SkipForward, RotateCcw, Layers, LayoutGrid, LoaderCircle } from '@lucide/vue'
 import { type Detail, type Part, type Source, request, historyList, save, position } from './vod-client'
-import { saveRemote, viewer, syncWarning } from './vod-client'
+import { syncWarning } from './vod-client'
 import Downloads from './Downloads.vue'
+import PhoneDownload from './PhoneDownload.vue'
 import PlayerScreen from './PlayerScreen.vue'
 const props = defineProps<{ id: string; back: string; liked: boolean }>()
 const screen = ref<InstanceType<typeof PlayerScreen>>()
@@ -61,13 +62,15 @@ let stallTimer = 0,
   expectedDuration = 0,
   lastCheck = 0
 let standby: Choice | undefined
-let nextLoad: AbortController | undefined
-let nextRoute: Choice | undefined
-let nextPhase = 0
-let preparedPlan: NextPlan | undefined
 let cacheTimer = 0
 
-const prepared = ref('')
+const { prepared, cancelNext, preloadNext, selectedNext } = useNext(
+  line,
+  nextPart,
+  speed,
+  () => !!waitingSince,
+  (source, episode) => select(source, episode, undefined, undefined, 1200),
+)
 const available = computed(() =>
   film.value && line.value && part.value
     ? choices(film.value.routes, line.value, part.value, tests.value, { all: true })
@@ -143,68 +146,6 @@ function resetWait() {
   waitingSince = 0
   standby = undefined
 }
-function cancelNext() {
-  nextLoad?.abort()
-  nextLoad = undefined
-  nextPhase = 0
-  nextRoute = undefined
-  preparedPlan = undefined
-  prepared.value = ''
-}
-async function preloadNext(v: HTMLVideoElement) {
-  const next = nextPart.value,
-    current = line.value
-  if (
-    !current ||
-    !next ||
-    !v.duration ||
-    v.paused ||
-    v.seeking ||
-    waitingSince ||
-    document.hidden ||
-    nextPhase >= 5
-  )
-    return
-  const left = v.duration - v.currentTime
-  if (left > 180 || left < 1 || bufferLeft(v) < Math.min(14 * speed.value, left - 0.5)) return
-  if (nextPhase === 0) {
-    nextPhase = 1
-    const key = seq
-    const result = await select(current, next, undefined, undefined, 1200)
-    if (key !== seq || nextPhase !== 1) return
-    nextRoute = result
-    nextPhase = 2
-    if (!result) {
-      nextPhase = 5
-      return
-    }
-    if (result.episode.local) {
-      nextPhase = 5
-      prepared.value = '下一集已下载'
-      return
-    }
-    prepared.value = '下一集线路已就绪'
-  }
-  if (left <= 60 && nextPhase === 2 && nextRoute) {
-    nextPhase = 3
-    const task = (nextLoad = new AbortController())
-    const plan = await nextPlan(nextRoute.path, task.signal).catch(() => undefined)
-    if (task.signal.aborted) return
-    preparedPlan = plan
-    nextPhase = plan ? 4 : 5
-    if (plan) prepared.value = '下一集播放地址已就绪'
-  }
-  if (left <= 30 && nextPhase === 4 && preparedPlan && nextLoad) {
-    nextPhase = 5
-    const task = nextLoad
-    try {
-      await prepareNext(preparedPlan, task.signal)
-      if (!task.signal.aborted) prepared.value = '下一集已预加载'
-    } catch {
-      if (!task.signal.aborted) prepared.value = ''
-    }
-  }
-}
 function chooseEpisode(key: string) {
   const episode = line.value?.episodes.find((e) => e.key === key)
   if (episode && line.value) {
@@ -218,7 +159,7 @@ function chooseNext() {
 }
 function playNext() {
   if (!line.value || !nextPart.value) return
-  const chosen = nextRoute
+  const chosen = selectedNext()
   if (chosen && (!locked.value || locked.value === chosen.source.id))
     void start(chosen.source, chosen.episode)
   else void start(line.value, nextPart.value)
@@ -236,38 +177,8 @@ function remember(finished = false) {
     v.seeking
   )
     return
-  const list = historyList()
-  // Closing a paused tab must not overwrite newer progress from another device.
-  const previous = list[props.id]
-  if (
-    viewer.value &&
-    v.paused &&
-    !finished &&
-    !syncWarning.value &&
-    previous?.route === line.value.id &&
-    previous.label === part.value.label &&
-    previous.time === v.currentTime
-  )
-    return
-  list[props.id] = {
-    route: line.value.id,
-    episode: viewer.value && film.value?.category === '电影' ? 'main' : part.value.key,
-    label: part.value.label,
-    time: finished ? 0 : v.currentTime,
-    duration: v.duration,
-    at: Date.now(),
-  }
-  if (viewer.value) saveRemote(props.id, list[props.id], finished)
-  else
-    save(
-      'history',
-      Object.fromEntries(
-        Object.entries(list)
-          .sort((a, b) => b[1].at - a[1].at)
-          .slice(0, 100),
-      ),
-    )
-  lastSaved = Date.now()
+  if (recordProgress(props.id, film.value?.category === '电影', line.value, part.value, v, finished))
+    lastSaved = Date.now()
 }
 function flush() {
   remember()
@@ -402,7 +313,7 @@ async function start(
     }
     waitingSince = Date.now()
     const at = waitingSince
-    if (nextPhase) cancelNext()
+    cancelNext()
     timeout()
     stallTimer = window.setTimeout(async () => {
       if (!current() || waitingSince !== at || v.paused || v.seeking) return
@@ -420,7 +331,7 @@ async function start(
   }
   v.onseeking = () => {
     resetWait()
-    if (nextPhase) cancelNext()
+    cancelNext()
     if (!v.paused) timeout()
   }
   v.onseeked = () => {
@@ -614,7 +525,10 @@ onBeforeUnmount(() => {
               <span v-if="resolution">{{ resolution }}P</span>
               {{ [film.year, film.area, film.category, info].filter(Boolean).join(' · ') }}
             </div>
-            <button @click="options?.showModal()"><Settings2 :size="16" />播放设置</button>
+            <div class="row video-actions">
+              <PhoneDownload :film="film" :part="part" :line="line.name" />
+              <button @click="options?.showModal()"><Settings2 :size="16" />播放设置</button>
+            </div>
           </div>
           <div v-if="line.provider" class="row cache-note">
             <span v-if="part.local">正在播放本地文件</span>
@@ -753,6 +667,18 @@ onBeforeUnmount(() => {
 .under {
   color: #a9b2c1;
   font-size: 13px;
+}
+.video-actions {
+  gap: 16px;
+  white-space: nowrap;
+}
+@media (max-width: 550px) {
+  .video-actions {
+    width: 100%;
+  }
+  .video-actions > button {
+    min-height: 44px;
+  }
 }
 .under span {
   color: var(--accent);

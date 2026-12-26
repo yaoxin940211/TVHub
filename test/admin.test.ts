@@ -1,10 +1,12 @@
+import { installAuth } from '../src/auth.ts'
+import { openLibrary } from '../src/library.ts'
 import { rm } from 'node:fs/promises'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { once } from 'node:events'
+import { listenOnLoopback } from './helpers/listen.ts'
 import express from 'express'
 import { randomBytes } from 'node:crypto'
 
@@ -12,14 +14,12 @@ test('隔离库中的登录、改密、会话失效与登出', async () => {
   const root = process.cwd()
   const dir = mkdtempSync(join(tmpdir(), 'tvhub-test-'))
   process.chdir(dir)
-  const { installAuth } = await import('../src/auth.ts')
-  const { db } = await import('../src/library.ts')
+  const db = openLibrary()
   const app = express()
   installAuth(app)
   app.get('/api/admin', (_req, res) => res.json({ ok: true }))
-  const server = app.listen(0, '127.0.0.1')
+  const server = await listenOnLoopback(app)
   try {
-    await once(server, 'listening')
     const addr = server.address()
     assert(addr && typeof addr !== 'string')
     const base = 'http://127.0.0.1:' + addr.port + '/api/admin'

@@ -1,3 +1,4 @@
+import type { PlaybackEvent } from './shared/playback'
 import { ref } from 'vue'
 import { rank, type QualityInput, type Preference, type ProbeResult } from './quality'
 export const supportsHevc = !!window.MediaSource?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.B0"')
@@ -28,7 +29,7 @@ export function playbackReport(video: HTMLVideoElement, path: string, started = 
     stall = 0,
     ended = false
   const controller = new AbortController()
-  const send = (kind: string, first?: number) => {
+  const send = (kind: PlaybackEvent['kind'], first?: number) => {
     if (ended) return
     void playbackCall('event', {
       kind,
@@ -37,7 +38,7 @@ export function playbackReport(video: HTMLVideoElement, path: string, started = 
       first,
       buffer: bufferLeft(video),
       height: video.videoHeight,
-    }).catch(() => {})
+    } satisfies PlaybackEvent).catch(() => {})
   }
   const opt = { signal: controller.signal }
   video.addEventListener(

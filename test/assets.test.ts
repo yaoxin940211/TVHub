@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { listenOnLoopback } from './helpers/listen.ts'
 import { get } from 'node:http'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -23,11 +24,10 @@ test('浏览器按能力获取压缩脚本，保留原始文件、Range 和无�
   const fixture = { items: ['内容'.repeat(3000)] }
   app.get('/catalog', (_, res) => catalogJson(res, fixture))
   installAssets(app, root)
-  const server = app.listen(0, '127.0.0.1')
+  const server = await listenOnLoopback(app)
   t.after(() => {
     server.close()
   })
-  await once(server, 'listening')
   const addr = server.address()
   assert(addr && typeof addr === 'object')
   const base = 'http://127.0.0.1:' + addr.port

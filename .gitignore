@@ -35,3 +35,9 @@ initial-viewer.txt
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local development instances and browser test artifacts
+.dev/
+test-results/
+playwright-report/
+blob-report/

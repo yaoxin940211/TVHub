@@ -1,0 +1,9 @@
+#EXTM3U
+#EXTINF:-1 tvg-id="bay" group-title="地方",海湾频道
+https://media.tvhub.test/primary.m3u8
+#EXTINF:-1 tvg-id="bay" group-title="地方",海湾频道
+https://media.tvhub.test/backup.m3u8
+#EXTINF:-1 group-title="地方",山野频道
+https://media.tvhub.test/hills.m3u8
+#EXTINF:-1 group-title="地方",离线频道
+https://media.tvhub.test/broken.m3u8

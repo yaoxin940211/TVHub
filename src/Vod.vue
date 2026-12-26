@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
+import { local } from './transfer-client'
+import { ref, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import { Play, Search, X, ChevronLeft, ChevronRight, Heart, Film as FilmIcon, Layers } from '@lucide/vue'
-import { type Film, read, save, historyList, request, position } from './vod-client'
+import { historyList, position } from './vod-client'
 import { loadViewer, viewer } from './vod-client'
+import { useVodLibrary } from './use-vod-library'
 import VodCarousel from './VodCarousel.vue'
 const ready = ref(false),
   loginOpen = ref(false),
@@ -27,151 +29,38 @@ const props = defineProps<{ view: number; manager: boolean }>()
 const params = new URLSearchParams(location.search)
 const film = params.get('film')
 const DownloadQueue = defineAsyncComponent(() => import('./DownloadQueue.vue'))
-const categories = ['全部', '电影', '电视剧', '综艺', '动漫', '纪录片', '短剧']
-const year = ref(params.get('year') || ''),
-  area = ref(params.get('area') || '')
-const years = ref<string[]>([]),
-  areas = ref<string[]>([])
-const q = ref(params.get('q') || ''),
-  draft = ref(q.value),
-  category = ref(params.get('category') || '全部'),
-  sort = ref(params.get('sort') || 'latest'),
-  page = ref(Math.max(1, Number(params.get('page')) || 1))
-const liked = ref(read<string[]>('favorites', []))
-const history = ref(historyList())
-const recent = computed(() =>
-  Object.keys(history.value).sort((a, b) => history.value[b].at - history.value[a].at),
-)
-const ids = computed(() => (props.view === 1 ? liked.value : recent.value))
-const items = ref<Film[]>([]),
-  feature = ref<Film>(),
-  total = ref(0),
-  pages = ref(1),
-  syncing = ref(false),
-  error = ref(''),
-  busy = ref(true)
-const failed = ref(new Set<string>())
-const showCarousel = computed(
-  () =>
-    !film &&
-    !props.view &&
-    (Boolean(q.value.trim()) ||
-      (!year.value && !area.value && category.value === '全部' && page.value === 1)),
-)
-const movies = ref<Film[]>([])
-const highlights = computed(() => {
-  const first = feature.value
-  const candidates = movies.value.length
-    ? movies.value
-    : q.value.trim()
-      ? []
-      : items.value.filter((item) => item.category === '电影')
-  if (!first && !candidates.length) return q.value.trim() ? [] : items.value.slice(0, 5)
-  return (first ? [first, ...candidates.filter((item) => item.film !== first.film)] : candidates).slice(0, 5)
-})
-function favorite(id: string) {
-  liked.value = liked.value.includes(id)
-    ? liked.value.filter((i) => i !== id)
-    : [id, ...liked.value].slice(0, 100)
-  save('favorites', liked.value)
-  if (props.view === 1 && !film) void load()
-}
-const query = computed(() => {
-  const p = new URLSearchParams()
-  if (props.view) p.set('view', String(props.view))
-  if (q.value.trim()) p.set('q', q.value.trim())
-  if (category.value !== '全部') p.set('category', category.value)
-  if (year.value) p.set('year', year.value)
-  if (area.value) p.set('area', area.value)
-  if (sort.value !== 'latest') p.set('sort', sort.value)
-  if (page.value > 1) p.set('page', String(page.value))
-  return p
-})
-const back = computed(() => '/vod' + (query.value.size ? '?' + query.value : ''))
-function link(id: string) {
-  const p = new URLSearchParams(query.value)
-  p.set('film', id)
-  return '/vod?' + p
-}
-let seq = 0,
-  timer = 0,
-  refreshTimer = 0
-async function load() {
-  const key = ++seq
-  window.clearTimeout(refreshTimer)
-  busy.value = true
-  error.value = ''
-  const p = new URLSearchParams(query.value)
-  if (props.view) p.set('ids', ids.value.join(',') || 'none')
-  window.history.replaceState(null, '', back.value)
-  try {
-    const data = await request<{
-      items: Film[]
-      total: number
-      pages: number
-      syncing: boolean
-      feature?: Film
-      featuredMovies?: Film[]
-      years: string[]
-      areas: string[]
-    }>('/api/vod?' + p)
-    if (seq !== key) return
-    items.value = props.view
-      ? data.items.sort((a, b) => ids.value.indexOf(a.film) - ids.value.indexOf(b.film))
-      : data.items
-    total.value = data.total
-    pages.value = props.view ? 1 : data.pages
-    syncing.value = data.syncing
-    if (showCarousel.value) {
-      feature.value = data.feature
-      if (data.featuredMovies) movies.value = data.featuredMovies
-      else if ((q.value.trim() || data.items.length) && !movies.value.length) {
-        // An already running server may still return only the original single feature.
-        void request<{ items: Film[]; featuredMovies?: Film[]; feature?: Film }>('/api/vod')
-          .then((result) => {
-            if (!movies.value.length)
-              movies.value = result.featuredMovies?.length ? result.featuredMovies : result.items
-            if (!feature.value) feature.value = result.feature
-          })
-          .catch(() => {})
-      }
-    }
-    years.value = data.years
-    areas.value = data.areas
-    if (data.syncing) refreshTimer = window.setTimeout(load, items.value.length ? 15000 : 6000)
-  } catch (e: any) {
-    if (key === seq) error.value = e.message
-  } finally {
-    if (key === seq) busy.value = false
-  }
-}
-function search(event?: KeyboardEvent) {
-  if (event?.isComposing || event?.keyCode === 229 || event?.repeat) return
-  window.clearTimeout(timer)
-  q.value = draft.value.trim()
-  page.value = 1
-  void load()
-}
-function clearSearch() {
-  draft.value = ''
-  search()
-}
-watch([category, sort, year, area], () => {
-  window.clearTimeout(timer)
-  page.value = 1
-  timer = window.setTimeout(load, 220)
-})
-function flip(delta: number) {
-  page.value += delta
-  void load()
-  document.querySelector('.library')?.scrollIntoView()
-}
-function jump(event: Event) {
-  const input = event.target as HTMLInputElement
-  const number = Math.floor(input.valueAsNumber)
-  if (number >= 1 && number <= pages.value && number !== page.value) flip(number - page.value)
-  input.value = String(page.value)
-}
+const {
+  categories,
+  year,
+  area,
+  years,
+  areas,
+  draft,
+  category,
+  sort,
+  page,
+  liked,
+  history,
+  items,
+  feature,
+  total,
+  pages,
+  syncing,
+  error,
+  busy,
+  failed,
+  showCarousel,
+  highlights,
+  favorite,
+  back,
+  link,
+  load,
+  search,
+  clearSearch,
+  flip,
+  jump,
+  q,
+} = useVodLibrary(props, params, film)
 async function refreshHistory() {
   if (film || !ready.value || !viewer.value || document.hidden) return
   try {
@@ -201,13 +90,16 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', refreshHistory)
-  clearTimeout(timer)
-  clearTimeout(refreshTimer)
 })
 </script>
 <template>
   <p v-if="!ready" class="empty">正在打开片库…</p>
-  <main v-else-if="manager" class="vod"><DownloadQueue page /></main>
+  <main v-else-if="manager" class="vod">
+    <DownloadQueue v-if="local" page />
+    <p v-else class="empty">
+      请在服务电脑上用 127.0.0.1 或 localhost 管理下载。手机可在点播页选择「下载到手机」。
+    </p>
+  </main>
   <Player v-else-if="film" :id="film" :back="back" :liked="liked.includes(film)" @like="favorite(film)" />
   <main v-else class="vod">
     <div class="viewer">

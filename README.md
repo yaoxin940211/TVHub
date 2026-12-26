@@ -2,7 +2,7 @@
 
 在一台电脑上运行 TVHub，家里的手机、平板和电视就能共用直播频道、节目单和点播片库。服务把订阅索引保存在本机 SQLite 中，播放时按需转发视频。网页可以直接观看，也可以连接 VLC、APTV 或支持 Emby 接口的客户端。
 
-[使用指南](docs/guide.md) · [版本记录](CHANGELOG.md) · [打包与发布](docs/releasing.md)
+[使用指南](docs/guide.md) · [Linux、macOS 与 Docker](docs/platforms.md) · [版本记录](CHANGELOG.md) · [打包与发布](docs/releasing.md)
 
 > **仅在可信局域网使用。** 默认监听所有 IPv4 网卡的 3000 端口，使用 HTTP。网页观看、直播订阅和媒体链接可免登录访问。请勿将端口映射到公网。首次启动会自动连接内置来源并建立索引，请仅使用有权访问和保存的内容。
 
@@ -24,6 +24,12 @@
 - **一键升级**　在服务电脑上通过 `http://127.0.0.1:3000/admin` 登录便携版（自定义端口请相应替换）。发现新版本后，备份数据并点击“一键升级”确认。下载和校验期间服务保持运行，安装时会中断播放和下载。升级后服务在原端口后台运行，请重新登录管理后台。要停止后台服务可运行 `stop.cmd`。若文件替换失败或新版启动后立即退出，升级工具会尝试恢复并启动旧版。
 - **手动检查与升级**　运行 `update.cmd /check` 只看版本。手动升级请先运行 `stop.cmd`，再双击 `update.cmd`。设置环境变量 `TVHUB_AUTO_UPDATE=0` 可关闭自动检查。
 - **本地文件**　保留 `data/`、`downloads/`、自定义下载目录和 `start.cmd` 中的端口。请将其他自定义启动逻辑放在单独脚本中。升级时请勿关闭窗口。若断电造成升级中断，保留 `.tvhub-rollback/`，按下文迁移数据到新目录。
+
+### Linux、macOS 与 Docker
+
+从[版本附件](https://github.com/yaoxin940211/TVHub/releases)选择和设备匹配的 `Lite.tar.gz`。Linux 支持 x64、ARM64，macOS 支持 Intel 和 Apple Silicon。解压后在 TVHub 目录运行 `./start.sh`（Linux）或 `./start.command`（macOS）。这四个便携包内置 Node.js、FFmpeg 和 FFprobe。通用 `Server.tar.gz` 仍使用系统依赖。
+
+Docker 镜像 `ghcr.io/yaoxin940211/tvhub` 同时支持 `linux/amd64` 和 `linux/arm64`，推荐选择明确的版本标签。也可在独立源码目录运行 `docker compose -p tvhub-home up -d --build`。选择包、校验、配置端口和持久卷的方法见[跨平台运行说明](docs/platforms.md)。新附件与镜像从启用此流程后的首个版本标签开始提供。
 
 ### 从源码运行
 
@@ -48,6 +54,7 @@ Windows 源码版可运行 `.\restart.cmd` 重启本目录的计划任务或手�
 | --- | --- |
 | [影视点播](http://127.0.0.1:3000/) | 默认首页。按片名、演员或导演搜索，筛选年份、地区和分类，选择线路与分集。 |
 | [电视直播](http://127.0.0.1:3000/?view=0) | 按分类或频道名查找，查看节目单、收藏频道、手动或自动换线。 |
+| [下载到手机](docs/guide.md#下载到手机) | 点播页选择当前分集，点击「下载到手机」和「保存 MP4」。文件下载完成后可断网观看。 |
 | [下载管理](http://127.0.0.1:3000/vod?downloads=1) | 在服务电脑上管理下载队列、追剧、限速及保存目录。 |
 | [管理后台](http://127.0.0.1:3000/admin) | 导入 M3U、TXT、XMLTV 或苹果 CMS V10 订阅，管理观看账号、缓存与线路检测。 |
 
@@ -103,17 +110,23 @@ $env:PORT = '3100'
 
 ## 开发与打包
 
-项目使用 Vue 3、TypeScript、Vite、Express 和 SQLite。服务入口为 [src/server.ts](src/server.ts)，前端入口为 [src/main.ts](src/main.ts)，测试位于 [test/](test/)。
+项目使用 Vue 3、TypeScript、Vite、Express 和 SQLite。服务入口为 [src/server.ts](src/server.ts)，前端入口为 [src/main.ts](src/main.ts)，测试位于 [test/](test/)。按功能查找代码、选择测试和隔离本地数据，请参阅 [AI 开发指南](AGENTS.md)。
 
 | 命令 | 用途 |
 | --- | --- |
+| `npm run doctor` | 检查开发环境和端口，保留正在运行的服务。 |
+| `npm run dev` | 本机 3100 端口预览。每次使用独立的 `.dev/run-*`、离线样例和 Vite 热更新。 |
+| `npm run check` | 类型检查、ESLint 和快速测试。 |
+| `npm run test:ui` | 在隔离的浏览器中验证页面与下载。首次先执行 `npx playwright install chromium`。 |
+| `npm run pack:unix` | 在 Linux 或 macOS 上构建当前系统和处理器对应的免安装包。 |
+| `npm run pack:server` | 构建跨平台服务包和 SHA-256 校验文件。 |
 | `npm test` | 运行自动化测试，包含临时数据库和合成媒体测试。 |
 | `npm run build` | 检查类型并构建前端到 `dist/`。 |
 | `npm run serve` | 使用已有前端构建启动服务。 |
 | `npm run setup:ffmpeg` | 在 Windows x64 上预先下载或校验 FFmpeg 和 FFprobe。 |
-| `npm run release` | 在 Windows x64 上执行测试、构建并生成 Lite 便携包、升级工具、源码包和 SHA-256 校验文件。 |
+| `npm run release` | 在 Windows x64 上执行测试、构建并生成 Lite 便携包、升级工具、跨平台服务包、源码包和 SHA-256 校验文件。 |
 
-对 `main` 的改动通过 PR 合入。GitHub Actions 自动测试并试打包，推送与项目版本一致的 `v` 标签后自动发布。版本更新、打标签和本地验证步骤见[发布指南](docs/releasing.md)。
+对 `main` 的改动通过 PR 合入。GitHub Actions 在 PR 中构建各平台的包和双架构镜像，使用临时仓库演练发布。推送与主分支项目版本一致的 `v` 标签后自动发布到 GitHub Releases 和 GHCR。版本更新、打标签和本地验证步骤见[发布指南](docs/releasing.md)。
 
 ## 来源与第三方组件
 

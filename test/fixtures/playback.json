@@ -1,0 +1,7 @@
+{
+  "duration": 36,
+  "segmentSeconds": 3,
+  "stallMs": 1200,
+  "failedPath": "/broken.m3u8",
+  "slowPath": "/slow.mp4"
+}

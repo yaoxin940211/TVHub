@@ -148,7 +148,7 @@ watch(selected, () => {
 watch(channels, () => {
   if (isAdmin || active.value) return
   const first = [history.value[0], '湖南卫视', '广州综合', 'CCTV-13', '浙江卫视', 'CCTV-9'].find((n, i) =>
-    ready.value.some((c) => c.name === n && (!i || c.lines[0].elapsed < 2500)),
+    ready.value.some((c) => c.name === n && (!i || (c.lines[0].elapsed ?? 0) < 2500)),
   )
   selected.value =
     first || ready.value[0]?.name || (!state.value.pending ? channels.value[0]?.name : '') || ''
