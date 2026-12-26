@@ -49,7 +49,7 @@ const view = ref(0),
   onlyGood = ref(true)
 const player = ref(),
   guide = ref<Program[]>([]),
-  expanded = ref(false)
+  schedule = ref<HTMLDialogElement>()
 const read = (key: string): string[] => JSON.parse(localStorage.getItem(key) || '[]')
 const favorites = ref(read('favorites')),
   history = ref(read('recent'))
@@ -100,22 +100,26 @@ function switchBy(n: number) {
   if (!list.length) return
   const i = list.findIndex((c) => c.name === selected.value)
   selected.value = list[i < 0 ? 0 : (i + n + list.length) % list.length].name
-  requestAnimationFrame(() =>
-    document.querySelector('.station.selected')?.scrollIntoView({ block: 'nearest' }),
-  )
+  player.value?.focus()
 }
 function tune(c: Channel) {
   if (selected.value === c.name) player.value?.start()
   else selected.value = c.name
+  player.value?.focus()
 }
-function keydown(e: KeyboardEvent) {
-  if (isAdmin || isVod || expanded.value || /INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName))
-    return
-  if (e.key === ' ' && (e.target as HTMLElement).tagName === 'BUTTON') return
-  if (['ArrowDown', 'ArrowUp', ' '].includes(e.key)) {
+function stationKey(e: KeyboardEvent) {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || e.defaultPrevented) return
+  const button = e.target as HTMLElement
+  if (!button.matches('.station')) return
+  const target =
+    e.key === 'ArrowDown'
+      ? button.nextElementSibling
+      : e.key === 'ArrowUp'
+        ? button.previousElementSibling
+        : null
+  if (target instanceof HTMLElement) {
     e.preventDefault()
-    if (e.key === ' ') player.value?.toggle()
-    else switchBy(e.key === 'ArrowDown' ? 1 : -1)
+    target.focus()
   }
 }
 let timer = 0,
@@ -131,7 +135,7 @@ async function getGuide() {
 }
 watch(selected, () => {
   guide.value = []
-  expanded.value = false
+  schedule.value?.close()
   void getGuide()
   requestAnimationFrame(() => {
     const item = document.querySelector<HTMLElement>('.station.selected')
@@ -188,13 +192,11 @@ onMounted(() => {
     timer = window.setTimeout(poll, state.value.pending || state.value.updating.length ? 5000 : 30000)
   }
   void poll()
-  window.addEventListener('keydown', keydown)
 })
 onUnmounted(() => {
   clearTimeout(timer)
   clearTimeout(tick)
   document.removeEventListener('visibilitychange', updateClock)
-  window.removeEventListener('keydown', keydown)
 })
 </script>
 <template>
@@ -284,12 +286,13 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-      <div class="stations">
+      <div class="stations" @keydown="stationKey">
         <button
           v-for="c in shown"
           :key="c.name"
           class="station"
           :class="{ selected: c.name === selected }"
+          :aria-current="c.name === selected ? 'true' : undefined"
           @click="tune(c)"
         >
           <span class="logo"
@@ -324,7 +327,14 @@ onUnmounted(() => {
       </div>
     </aside>
     <section v-if="active" class="viewer">
-      <Player ref="player" :channel="active" @playing="save" />
+      <Player
+        ref="player"
+        :channel="active"
+        @playing="save"
+        @channel="switchBy"
+        :channels="shown"
+        @choose="selected = $event"
+      />
       <div class="meta">
         <h1>{{ full(active.name) }}</h1>
         <button
@@ -343,7 +353,7 @@ onUnmounted(() => {
       <section class="guide">
         <div class="row">
           <h2><CalendarDays :size="19" />节目单</h2>
-          <button class="sub" v-if="guide.length" @click="expanded = true">
+          <button class="sub" v-if="guide.length" @click="schedule?.showModal()">
             全部节目 <ChevronRight :size="16" />
           </button>
         </div>
@@ -369,11 +379,11 @@ onUnmounted(() => {
       }}
     </section>
   </main>
-  <div class="shade" v-if="expanded" @click.self="expanded = false">
+  <dialog ref="schedule" class="guide-dialog" aria-label="节目单" @click.self="schedule?.close()">
     <div class="dialog">
       <div class="row">
         <h2>{{ selected }} · 节目单</h2>
-        <button @click="expanded = false"><X :size="20" /></button>
+        <button aria-label="关闭节目单" @click="schedule?.close()"><X :size="20" /></button>
       </div>
       <div class="schedule">
         <p v-for="p in guide" :key="p.start" :class="{ teal: p.start <= now && p.end > now }">
@@ -381,5 +391,5 @@ onUnmounted(() => {
         </p>
       </div>
     </div>
-  </div>
+  </dialog>
 </template>

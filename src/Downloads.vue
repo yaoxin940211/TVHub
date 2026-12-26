@@ -7,6 +7,7 @@ import type { Detail, Source, Part } from './vod-client'
 
 const props = defineProps<{ film: Detail; line: Source; part: Part }>()
 const modal = ref<HTMLDialogElement>()
+const emit = defineEmits<{ localPlay: [] }>()
 const selected = ref<string[]>([])
 const source = shallowRef<Source>()
 const busy = ref(false),
@@ -85,7 +86,7 @@ function open() {
         }}
       </button>
     </section>
-    <DownloadQueue v-else-if="opened" />
+    <DownloadQueue v-else-if="opened" @local-play="emit('localPlay')" />
   </dialog>
 </template>
 <style scoped>

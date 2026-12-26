@@ -15,9 +15,11 @@ import {
   X,
 } from '@lucide/vue'
 import { duration, size, sparkline, transfers } from './transfer-client'
+import PlayerScreen from './PlayerScreen.vue'
 import type { TransferSettings } from './bandwidth'
 
 defineProps<{ page?: boolean }>()
+const emit = defineEmits<{ localPlay: [] }>()
 const states = {
   queued: '排队中',
   downloading: '下载中',
@@ -101,7 +103,9 @@ const checked = computed(
   () => rows.value.length > 0 && rows.value.every((j) => selected.value.includes(j.id)),
 )
 const followList = computed(() => data.value?.follows || [])
-const player = ref<HTMLDialogElement>(),
+const video = ref<HTMLVideoElement>(),
+  playbackError = ref(false),
+  player = ref<HTMLDialogElement>(),
   watching = ref<Job>()
 const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0') + ':00')
 let timer = 0,
@@ -197,8 +201,13 @@ function eta(j: Job) {
   return bytes > j.bytes ? ' · 约剩 ' + duration((bytes - j.bytes) / j.speed) : ''
 }
 function openPlayer(j: Job) {
+  playbackError.value = false
   watching.value = j
   player.value?.showModal()
+}
+function retryPlayer() {
+  playbackError.value = false
+  video.value?.load()
 }
 </script>
 <template>
@@ -445,13 +454,20 @@ function openPlayer(j: Job) {
             <X />
           </button>
         </div>
-        <video
-          v-if="watching"
-          :src="'/api/downloads/' + watching.id + '/play'"
-          controls
-          autoplay
-          playsinline
-        />
+        <PlayerScreen v-if="watching" :video="video" :title="watching.title" :busy="playbackError">
+          <video
+            ref="video"
+            :src="'/api/downloads/' + watching.id + '/play'"
+            autoplay
+            playsinline
+            @playing="emit('localPlay')"
+            @error="playbackError = true"
+          ></video>
+          <div v-if="playbackError" class="connecting" role="alert">
+            无法播放本地视频，请检查文件或使用其他播放器打开。
+            <button @click="retryPlayer"><RefreshCw :size="16" />重试</button>
+          </div>
+        </PlayerScreen>
       </dialog>
     </template>
   </section>
@@ -682,14 +698,22 @@ dialog {
 dialog::backdrop {
   background: #040608dc;
 }
-video {
-  display: block;
-  width: 100%;
-  max-height: 75dvh;
+dialog .screen:not(.expanded) {
   margin-top: 12px;
-  background: #000;
+  max-height: 75vh;
+  max-height: 75dvh;
+}
+dialog strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 @media (max-width: 620px) {
+  dialog {
+    padding: 10px;
+    width: 98vw;
+    max-width: 98vw;
+  }
   .manager {
     margin-top: 14px;
   }
