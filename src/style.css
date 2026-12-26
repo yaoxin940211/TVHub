@@ -362,6 +362,30 @@ article strong,
   background: #050608;
   border-radius: 16px;
 }
+.screen.expanded {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  aspect-ratio: auto;
+  border-radius: 0;
+  z-index: 10000;
+}
+body:has(.screen.expanded) {
+  overflow: hidden;
+}
+@media (orientation: portrait) {
+  .screen.expanded > .stage {
+    width: 100vh;
+    width: 100dvh;
+    height: 100vw;
+    height: 100dvw;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%) rotate(90deg);
+  }
+}
 .canvas,
 .connecting {
   position: absolute;
