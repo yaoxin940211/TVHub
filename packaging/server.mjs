@@ -10,7 +10,7 @@ import {
   readFileSync,
 } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { createTar } from './archive.mjs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { output, tag } from './version.mjs'
@@ -61,9 +61,7 @@ try {
   if (!directoryOnly) {
     const archive = 'TVHub-' + tag + '-' + edition + '.tar.gz'
     const file = join(output, archive)
-    execFileSync(process.platform === 'win32' ? 'tar.exe' : 'tar', ['-czf', file, '-C', stage, 'TVHub'], {
-      stdio: 'inherit',
-    })
+    await createTar(stage, file, 'TVHub')
     const hash = createHash('sha256')
     for await (const chunk of createReadStream(file)) hash.update(chunk)
     writeFileSync(file + '.sha256', hash.digest('hex') + '  ' + archive + '\n')

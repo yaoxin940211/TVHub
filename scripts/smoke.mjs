@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { output, tag } from '../packaging/version.mjs'
 import { unixTarget } from '../packaging/unix.mjs'
+import { extract } from 'tar'
 
 const portable = process.argv.includes('--portable')
 const unix = portable && process.platform !== 'win32' ? unixTarget() : null
@@ -185,7 +186,8 @@ async function run() {
   }
 }
 try {
-  execFileSync(process.platform === 'win32' ? 'tar.exe' : 'tar', ['-xf', archive, '-C', work])
+  if (archive.endsWith('.zip')) execFileSync('tar.exe', ['-xf', archive, '-C', work])
+  else await extract({ cwd: work, file: archive, strict: true })
   if (unix) remux()
   const initial = await run()
   assert(initial > 0)

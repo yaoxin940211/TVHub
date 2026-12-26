@@ -1,4 +1,4 @@
-import { createZip } from './zip.mjs'
+import { createZip } from './archive.mjs'
 import { createHash } from 'node:crypto'
 import {
   cpSync,

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { extract } from 'tar'
 import { join } from 'node:path'
-import { createZip } from '../packaging/zip.mjs'
+import { createTar, createZip } from '../packaging/archive.mjs'
 
 test('源码与便携包在不同系统解压时保留中文台标名', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'tvhub-zip-'))
@@ -17,4 +18,21 @@ test('源码与便携包在不同系统解压时保留中文台标名', (t) => {
   assert(index >= 0)
   assert((zip.readUInt16LE(index + 8) & 0x0800) !== 0)
   assert.equal(zip.toString('utf8', index + 46, index + 46 + zip.readUInt16LE(index + 28)), name)
+})
+
+test('服务包可跨平台解压，保留中文台标和 Unix 启动脚本权限', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tvhub tar-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const source = join(dir, 'TVHub')
+  const output = join(dir, 'unpacked')
+  mkdirSync(source)
+  mkdirSync(output)
+  const file = join(dir, 'Server.tar.gz')
+  writeFileSync(join(source, '东方卫视.png'), 'fixture')
+  writeFileSync(join(source, 'start.sh'), '#!/bin/sh\n')
+  chmodSync(join(source, 'start.sh'), 0o755)
+  await createTar(dir, file, 'TVHub')
+  await extract({ file, cwd: output, strict: true })
+  assert.equal(readFileSync(join(output, 'TVHub', '东方卫视.png'), 'utf8'), 'fixture')
+  if (process.platform !== 'win32') assert(statSync(join(output, 'TVHub', 'start.sh')).mode & 0o111)
 })

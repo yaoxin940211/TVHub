@@ -83,7 +83,7 @@ node scripts/smoke.mjs --portable
 
 ### Windows
 
-在干净的 Windows x64 检出目录中使用 Node.js 22.16+，确保 `node.exe` 同目录有 `LICENSE`。打包优先使用 `%ProgramFiles%\7-Zip\7z.exe`，未安装时使用 PATH 中的 `tar.exe`。ZIP 需以 UTF-8 保存中文台标文件名。Linux 和 macOS 源码打包优先使用 Python 3 标准库，缺少 Python 3 时使用系统 zip。
+在干净的 Windows x64 检出目录中使用 Node.js 22.16+，确保 `node.exe` 同目录有 `LICENSE`。打包优先使用 `%ProgramFiles%\7-Zip\7z.exe`，未安装时使用 PATH 中的 `tar.exe`。ZIP 需以 UTF-8 保存中文台标文件名。所有系统的服务包和 Unix 便携包统一通过锁文件中的 Node.js tar 库创建，避免 Windows Server 2025 的 tar.exe 压缩崩溃。Linux 和 macOS 源码打包优先使用 Python 3 标准库，缺少 Python 3 时使用系统 zip。
 
 本地和 GitHub Actions 共用 [FFmpeg 安装脚本](../packaging/ffmpeg.mjs)。测试和便携版打包会检查项目 `runtime/` 下的两个 EXE，需要下载时使用 Windows 自带的 `curl.exe` 和 `tar.exe`。可提前运行 `npm run setup:ffmpeg`。升级 FFmpeg 时同时更新脚本中的版本、压缩包及两个 EXE 的 SHA-256。根目录的 `runtime/` 不进入 Git 或源码包。
 

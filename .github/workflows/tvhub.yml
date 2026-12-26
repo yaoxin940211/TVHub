@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tvhub-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   quick:
     if: github.event_name == 'pull_request' || !github.event.deleted
@@ -53,7 +57,7 @@ jobs:
             edition: Linux-x64-Lite
           - os: ubuntu-24.04-arm
             edition: Linux-arm64-Lite
-          - os: macos-15-intel
+          - os: macos-26-intel
             edition: macOS-x64-Lite
           - os: macos-15
             edition: macOS-arm64-Lite

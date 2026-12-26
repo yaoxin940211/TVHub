@@ -18,7 +18,7 @@ import {
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { output, tag } from './version.mjs'
-import { createZip } from './zip.mjs'
+import { createZip } from './archive.mjs'
 import { ensureFFmpeg, runtime as sourceRuntime } from './ffmpeg.mjs'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))

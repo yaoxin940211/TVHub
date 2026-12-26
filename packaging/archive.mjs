@@ -1,6 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { create } from 'tar'
+
+// Windows Server 2025 can crash in tar.exe with exit code 0xc0000005.
+// Use the same PAX writer on all platforms, including for non-ASCII station logos.
+export async function createTar(cwd, file, ...entries) {
+  await create({ cwd, file, gzip: true, portable: true, strict: true }, entries)
+}
 
 export function createZip(cwd, archive, ...entries) {
   // Windows Server 2025 的 tar.exe 在 CI 压缩便携包时崩溃，优先使用预装的 7-Zip。
