@@ -85,7 +85,8 @@ function focusPlayback() {
 }
 defineExpose({ focus: focusPlayback })
 function returnFocus(e: MouseEvent) {
-  if (e.detail && !panel.value && (e.target as Element).closest('button, input[type=range]')) focus()
+  if (e.detail && !panel.value && (e.target as Element).closest('button, input[type=range], .timeline'))
+    focus()
 }
 function cycleFocus(e: KeyboardEvent) {
   if (!expanded.value || panel.value || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return
@@ -620,7 +621,7 @@ onBeforeUnmount(() => {
   text-shadow: 0 1px 4px #0009;
   font-size: 14px;
 }
-.controls :is(button, input, select, .audio) {
+.controls :is(button, select, .audio) {
   pointer-events: auto;
 }
 .controls[inert] {

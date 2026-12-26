@@ -24,7 +24,6 @@ function ratio(e: PointerEvent) {
 // Keep the range input for keyboards and assistive technology.
 function start(e: PointerEvent) {
   if (!props.duration || !e.isPrimary || e.button !== 0) return
-  e.preventDefault()
   const slider = e.currentTarget as HTMLElement
   slider.setPointerCapture(e.pointerId)
   pointer.value = e.pointerId
@@ -32,8 +31,9 @@ function start(e: PointerEvent) {
 }
 function move(e: PointerEvent) {
   if (!props.duration) return
-  if (e.pointerType === 'mouse') hover.value = ratio(e)
-  if (pointer.value === e.pointerId) emit('drag', ratio(e) * props.duration)
+  const fraction = ratio(e)
+  hover.value = e.pointerType === 'mouse' ? fraction : undefined
+  if (pointer.value === e.pointerId) emit('drag', fraction * props.duration)
 }
 function finish(e: PointerEvent) {
   if (pointer.value !== e.pointerId) return
@@ -48,7 +48,15 @@ function cancel() {
 watch([() => props.path, () => props.rotated], cancel)
 </script>
 <template>
-  <div class="timeline" @pointerleave="hover = undefined">
+  <div
+    class="timeline"
+    @pointerdown="start"
+    @pointermove="move"
+    @pointerup="finish"
+    @pointerleave="hover = undefined"
+    @pointercancel="cancel"
+    @lostpointercapture="cancel"
+  >
     <VideoPreview
       v-if="hover !== undefined && duration && path"
       :path="path"
@@ -81,12 +89,6 @@ watch([() => props.path, () => props.rotated], cancel)
       :disabled="!duration"
       :value="displayed"
       :aria-valuetext="position(displayed) + ' / ' + position(duration)"
-      @pointerdown="start"
-      @pointermove="move"
-      @pointerup="finish"
-      @touchstart.prevent
-      @pointercancel="cancel"
-      @lostpointercapture="cancel"
       @input="emit('drag', ($event.target as HTMLInputElement).valueAsNumber)"
       @change="emit('seek', ($event.target as HTMLInputElement).valueAsNumber)"
     />
@@ -97,11 +99,13 @@ watch([() => props.path, () => props.rotated], cancel)
   position: relative;
   height: 30px;
   pointer-events: auto;
+  touch-action: none;
   display: flex;
   align-items: center;
   cursor: pointer;
 }
 .rail {
+  pointer-events: none;
   height: 4px;
   background: #ffffff40;
   width: 100%;
@@ -145,8 +149,7 @@ watch([() => props.path, () => props.rotated], cancel)
   height: 100%;
   margin: 0;
   opacity: 0;
-  cursor: pointer;
-  touch-action: none;
+  pointer-events: none;
 }
 .timeline:focus-within .rail,
 .timeline:hover .rail {
