@@ -85,7 +85,7 @@ jobs:
           files=()
           for edition in Source Windows-x64-Lite; do
             zip="TVHub-$tag-$edition.zip"
-            sha256sum --check "$zip.sha256"
+            tr -d '\r' < "$zip.sha256" | sha256sum --check -
             files+=("$zip" "$zip.sha256")
           done
           flags=()
