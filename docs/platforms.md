@@ -91,6 +91,14 @@ docker compose -p tvhub-home down
 - 容器使用非 root 用户。两个命名卷分别挂在 `/opt/tvhub/data` 与 `/opt/tvhub/downloads`。更换为绑定目录时确认容器用户有权限。不要挂载运行中实例的数据。重建时保留卷和路径，先备份再升级。
 - 镜像构建需要获取基础镜像、npm 依赖与系统 FFmpeg。使用 `TVHUB_OFFLINE=1` 可以关闭容器运行时外部采集，构建阶段仍需要网络或本地缓存。
 
+## 出站端口配置
+
+使用包含[媒体双出口](guide.md#媒体双出口重试)的源码或构建包时，可以给启动进程设置环境变量。v1.2.0 的包和镜像尚不支持。仅 Windows 源码版的 `start.cmd` 会读取 `media-ports.txt`。
+
+- **Linux 和 macOS**　在执行启动命令的同一终端运行 `export TVHUB_MEDIA_PORT_RANGES='35000-35999,36000-36999'`。如需通用端口段，再运行 `export TVHUB_OUTBOUND_PORT_RANGE='34000-34999'`。请按本机空闲端口调整示例。系统服务需在服务配置中传入变量。
+- **Docker**　在 `docker run` 的镜像名前加入 `-e TVHUB_MEDIA_PORT_RANGES=35000-35999,36000-36999`。使用仓库的 Compose 文件时，在 `services.tvhub.environment` 下增加 `TVHUB_MEDIA_PORT_RANGES: "35000-35999,36000-36999"` 并重建容器。通用端口段同样通过环境变量传入。
+- **核对实际出口**　无需为源端口段增加 `-p` 映射。检查启动日志，再核对路由器看到的源 IP 和端口。若网桥或上游网关改写端口，按容器内端口设置的规则可能无法匹配。
+
 ## 验收
 
 在另一终端访问 `http://127.0.0.1:3100/api/status`，应返回 `service` 为 TVHub。检查首页、直播页和后台。出现端口冲突先换新端口，切勿为了测试关闭现有服务。
