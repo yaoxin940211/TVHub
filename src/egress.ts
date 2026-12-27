@@ -2,6 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { channel } from 'node:diagnostics_channel'
 import { DatabaseSync } from 'node:sqlite'
+import { isIP } from 'node:net'
+import { openEvidence } from './route-evidence.ts'
+import type { MediaExit } from './shared/egress.ts'
 import type { Express } from 'express'
 import { activities, routes, type Exit, type Subject, type ExitPage, type ExitRow } from './shared/egress.ts'
 
@@ -20,13 +23,14 @@ const clean = (value: string) =>
     .replace(/[\r\n]/g, ' ')
     .slice(0, 160)
 
-type Attempt = { port: number; bytes: number; row?: ExitRow }
+type Attempt = { port: number; bytes: number; row?: ExitRow; received?: boolean; onData?: () => void }
 const active = new AsyncLocalStorage<Attempt>()
 let store: ReturnType<typeof openEgress> | undefined
 
 // 连接池复用时，收包回调可能运行在另一请求的异步上下文中，用 undici 请求对象关联。
 function observeRequests(touch: (row: ExitRow) => void) {
   const requests = new WeakMap<object, Attempt>()
+  const success = new WeakSet<object>()
   const hooks: Record<string, (event: any) => void> = {
     'undici:request:create': ({ request }) => {
       const attempt = active.getStore()
@@ -36,9 +40,17 @@ function observeRequests(touch: (row: ExitRow) => void) {
       const attempt = requests.get(request)
       if (attempt) attempt.port = socket.localPort || 0
     },
+    'undici:request:headers': ({ request, response }) => {
+      if (requests.has(request) && response.statusCode >= 200 && response.statusCode < 300)
+        success.add(request)
+    },
     'undici:request:bodyChunkReceived': ({ request, chunk }) => {
       const attempt = requests.get(request)
       if (!attempt) return
+      if (!attempt.received && chunk.byteLength && success.has(request)) {
+        attempt.received = true
+        attempt.onData?.()
+      }
       if (!attempt.row) attempt.bytes += chunk.byteLength
       else {
         attempt.row.bytes += chunk.byteLength
@@ -57,6 +69,29 @@ export function outsideMedia<T>(task: () => T) {
   return active.exit(task)
 }
 
+// 一个逻辑请求可包含两次出口尝试。只持有入口域名，不记录路径或签名参数。
+export function routeEvidence(url: string) {
+  const info = subject.getStore()
+  const recorder = store
+  if (!info || !recorder) return
+  const host = new URL(url).hostname.replace(/\.$/, '')
+  if (!host || host.length > 253 || host.startsWith('[') || isIP(host)) return
+  const name = clean(info.name)
+  const line = clean(info.line)
+  let denied: MediaExit | undefined
+  return {
+    preferred: recorder.evidence.preferred(host),
+    deny(route: MediaExit) {
+      denied = route
+      if (store === recorder) recorder.evidence.note(host, name, line, route, 'deny')
+    },
+    received(route: MediaExit, signal: AbortSignal) {
+      if (store !== recorder || signal.aborted) return
+      recorder.evidence.note(host, name, line, route, denied && denied !== route ? 'paired' : 'ok')
+    },
+  }
+}
+
 export function beginAttempt(route: Exit, reason: string) {
   const info = subject.getStore()
   const recorder = store
@@ -65,9 +100,11 @@ export function beginAttempt(route: Exit, reason: string) {
   const start = Date.now()
   return {
     run: <T>(fn: () => T) => active.run(attempt, fn),
-    finish(error = '') {
+    finish(error = '', onData?: () => void) {
       if (store !== recorder) return
       attempt.row = recorder.record(info, route, reason, error, start, attempt)
+      if (attempt.received) onData?.()
+      else attempt.onData = onData
     },
   }
 }
@@ -80,6 +117,7 @@ export function openEgress(app: Express, path: string, ranges?: string[]) {
       start INTEGER, updated INTEGER, requests INTEGER, bytes INTEGER, port INTEGER);
     CREATE INDEX IF NOT EXISTS egress_updated ON egress(updated DESC);`)
   const save = db.prepare('INSERT OR REPLACE INTO egress VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+  const evidence = openEvidence(db)
   const hot = new Map<string, ExitRow>()
   const pending = new Set<ExitRow>()
   function touch(row: ExitRow) {
@@ -114,10 +152,11 @@ export function openEgress(app: Express, path: string, ranges?: string[]) {
     const now = Date.now()
     for (const [key, row] of hot) if (now - row.updated >= recent) hot.delete(key)
     if (now >= cleanup) {
+      evidence.cleanup(now)
       db.prepare('DELETE FROM egress WHERE updated < ?').run(now - 30 * day)
       cleanup = now + 3600000
     }
-    if (!pending.size) return
+    if (!pending.size && !evidence.pending.size) return
     db.exec('BEGIN')
     try {
       for (const r of pending)
@@ -135,7 +174,9 @@ export function openEgress(app: Express, path: string, ranges?: string[]) {
           r.bytes,
           r.port,
         )
+      evidence.flush()
       db.exec('COMMIT')
+      evidence.pending.clear()
       pending.clear()
     } catch (error) {
       db.exec('ROLLBACK')
@@ -153,6 +194,7 @@ export function openEgress(app: Express, path: string, ranges?: string[]) {
   persist()
   const timer = setInterval(persist, 2000).unref()
   process.once('exit', persist)
+  evidence.install(app, flush)
   app.get('/api/admin/egress', (req, res) => {
     const { q, route, kind, period } = req.query
     const window = period === '30' ? 30 * day : period === '7' ? 7 * day : period === '1' ? day : recent
@@ -199,6 +241,7 @@ export function openEgress(app: Express, path: string, ranges?: string[]) {
     }
   })
   const instance = {
+    evidence,
     record,
     close() {
       clearInterval(timer)

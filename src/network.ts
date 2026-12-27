@@ -11,6 +11,7 @@ import {
 } from './outbound-ports.ts'
 import { createMediaRetry, directFirst, singleExit, RemoteHttpError, type RemoteGet } from './media-retry.ts'
 import { outsideMedia } from './egress.ts'
+import { regionPage } from './region.ts'
 import { httpUrl } from './parse.ts'
 
 export function createIpBlocklist(extra = '') {
@@ -128,7 +129,7 @@ export function useOfflineSource(source: RemoteGet) {
   if (process.env.TVHUB_OFFLINE !== '1') throw Error('模拟数据仅用于离线模式')
   offlineSource = source
 }
-function route(connections: number, ports?: PortRange, timeout?: number): RemoteGet {
+function route(connections: number, ports?: PortRange, timeout?: number, media = false): RemoteGet {
   const dispatcher = createDispatcher(false, connections, ports, timeout)
   const tunnel =
     process.env.TVHUB_TRUST_FAKE_IP === '1' ? createDispatcher(true, connections, ports, timeout) : undefined
@@ -142,6 +143,11 @@ function route(connections: number, ports?: PortRange, timeout?: number): Remote
         headers: { 'User-Agent': 'Mozilla/5.0 TVHub/1.0', ...(range ? { range } : {}) },
       })
       if (response.ok && response.body) return response
+      if (media && [403, 404, 451].includes(response.status)) {
+        const restricted = await regionPage(response)
+        signal.throwIfAborted()
+        throw new RemoteHttpError(response.status, restricted)
+      }
       await response.body?.cancel()
       const next = response.headers.get('location')
       if (response.status >= 300 && response.status < 400 && next) url = checkUrl(next, url)
@@ -163,7 +169,7 @@ function checked(get: RemoteGet): RemoteGet {
 
 const retryMedia = createMediaRetry()
 export function remotePool(connections: number, mode?: 'vod' | 'direct-check') {
-  const connect = (ports?: PortRange) => route(connections, ports, mode === 'vod' ? 12000 : undefined)
+  const connect = (ports?: PortRange) => route(connections, ports, mode === 'vod' ? 12000 : undefined, true)
   if (!mediaPorts) return checked(singleExit(connect(outboundPorts)))
   const primary = connect(mediaPorts.primary)
   const fallback = connect(mediaPorts.fallback)
