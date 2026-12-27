@@ -1,14 +1,26 @@
 import type { Request, Response } from 'express'
 import { once } from 'node:events'
-import { parseDownloadList, type FetchMedia } from './download-media.ts'
+import { segmentDecoder, type HlsKey } from './hls-key.ts'
+import type { FetchMedia } from './download-media.ts'
+import { parseHlsList } from './download-hls.ts'
 import { readBytes } from './network.ts'
 
 const packet = 188
 const wrap = 2 ** 33
 const empty = Buffer.alloc(packet, 255)
 empty.set([0x47, 0x1f, 0xff, 0x10])
-type Segment = { url: string; time: number; start: number; end: number }
+type Segment = { key?: HlsKey; iv?: string; url: string; time: number; start: number; end: number }
 type Index = { parts: Segment[]; seconds: number; size: number }
+
+async function decodeSegment(part: Segment, data: Buffer, get: FetchMedia) {
+  if (!part.key) return data
+  const decoder = await segmentDecoder(part.key, part.iv!, get)
+  try {
+    return Buffer.concat([decoder.update(data), decoder.final()])
+  } catch {
+    throw Error('无法读取 HLS 分片')
+  }
+}
 
 // Position TS packets on a stable byte timeline so a player can seek without
 // having to measure hundreds of remote files first. Empty slots are MPEG null packets.
@@ -19,8 +31,9 @@ async function indexFor(url: string, get: FetchMedia): Promise<Index | undefined
     const r = await get(url, signal)
     const text = (await readBytes(r, 1024 * 1024)).toString()
     let list
+    const base = r.url || url
     try {
-      list = parseDownloadList(text, r.url || url)
+      list = parseHlsList(text, base, true)
     } catch {
       return
     }
@@ -34,14 +47,15 @@ async function indexFor(url: string, get: FetchMedia): Promise<Index | undefined
     const durations = Array.from(text.matchAll(/^#EXTINF:([\d.]+)/gm), (m) => Number(m[1]))
     if (durations.length !== list.pieces.length || durations.some((t) => !(t > 0 && t <= 60))) return
     const bytesPerSec = Math.min(5000000, Math.max(1050000, (rate * 3) / 8))
+    const keys = list.keys
     let seconds = 0,
       size = 0
-    const parts = list.pieces.map(({ url }, i) => {
+    const parts = list.pieces.map(({ url, encryption }, i) => {
       const start = size,
         time = seconds
       seconds += durations[i]
       size += Math.ceil((Math.max(1, durations[i]) * bytesPerSec) / packet) * packet
-      return { url, time, start, end: size }
+      return { url, time, start, end: size, key: encryption && keys![encryption.key], iv: encryption?.iv }
     })
     return { parts, seconds, size }
   }
@@ -122,12 +136,16 @@ export function createTsReader(get: FetchMedia, getSegment: FetchMedia = get) {
     if (saved) return saved
     const read = async () => {
       const r = await getSegment(part.url, AbortSignal.any([signal, AbortSignal.timeout(40000)]))
-      return readBytes(r, Math.min(32 * 1024 * 1024, part.end - part.start))
+      return readBytes(r, Math.min(32 * 1024 * 1024, part.end - part.start + (part.key ? 16 : 0)))
     }
-    const data = await read().catch((err) => {
+    const body = await read().catch((err) => {
       if (signal.aborted || /HTTP 4|响应过大/.test(err.message)) throw err
       return read()
     })
+    signal.throwIfAborted()
+    const data = await decodeSegment(part, body, get)
+    signal.throwIfAborted()
+    if (data.length > part.end - part.start) throw Error('分片码率超出兼容播放范围')
     alignTs(data, part.time)
     if (!cache.has(part)) {
       cache.set(part, data)

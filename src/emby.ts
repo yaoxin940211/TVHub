@@ -29,6 +29,11 @@ import {
 function lower(obj: Record<string, unknown>) {
   return Object.fromEntries(Object.entries(obj || {}).map(([k, v]) => [k.toLowerCase(), String(v ?? '')]))
 }
+function isInfuse(req: Request) {
+  return ['User-Agent', 'X-Emby-Authorization', 'Authorization', 'X-Emby-Client'].some((h) =>
+    /\b(?:Infuse|Firecore)\b/i.test(req.get(h) || ''),
+  )
+}
 function token(req: Request) {
   const auth = req.get('X-Emby-Authorization') || req.get('Authorization') || ''
   return (
@@ -206,7 +211,7 @@ export function installEmby(
     const q = lower(req.query),
       path = req.path.toLowerCase().replace(/\/$/, ''),
       user = res.locals.user.id
-    const lib = library(serverId, user, origin(req), savedPaths)
+    const lib = library(serverId, user, origin(req), savedPaths, isInfuse(req))
     const start = Math.max(0, parseInt(q.startindex) || 0)
     const limit = Math.min(500, Math.max(1, parseInt(q.limit) || 100))
     const page = (items: unknown[]) =>
@@ -330,11 +335,7 @@ export function installEmby(
       res.locals.playbackSource = line.provider
       // Infuse's Emby reader opens /stream as one seekable file. It does not
       // follow the nested HLS playlist here. Explicit HLS requests stay HLS.
-      res.locals.infuseFile =
-        /\/stream(?:\.ts)?$/i.test(req.path) &&
-        ['User-Agent', 'X-Emby-Authorization', 'Authorization'].some((h) =>
-          /\b(?:Infuse|Firecore)\b/i.test(req.get(h) || ''),
-        )
+      res.locals.infuseFile = /\/stream(?:\.ts)?$/i.test(req.path) && isInfuse(req)
       next()
     },
     serve,

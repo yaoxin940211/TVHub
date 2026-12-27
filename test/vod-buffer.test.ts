@@ -28,10 +28,12 @@ function fixture() {
   const calls: Fake[] = []
   class Fake {
     stats = { retry: 0, loaded: 0, total: 0 } as LoaderStats
+    config!: LoaderConfiguration
     ctx!: Context
     cb!: LoaderCallbacks<Context>
     stopped = false
-    load(ctx: Context, _config: unknown, cb: LoaderCallbacks<Context>) {
+    load(ctx: Context, config: LoaderConfiguration, cb: LoaderCallbacks<Context>) {
+      this.config = config
       this.ctx = ctx
       this.cb = cb
       calls.push(this)
@@ -60,7 +62,7 @@ function fixture() {
   const request = (i: number) => {
     const f = parts[i]
     const loader = new engine.config.fLoader!(engine.config)
-    loader.load({ frag: f, url: f.url } as Context, {} as LoaderConfiguration, {
+    loader.load({ frag: f, url: f.url } as Context, { highWaterMark: 131072 } as LoaderConfiguration, {
       onProgress: (_stats, _ctx, data) => events.push(String(data)),
       onSuccess: () => events.push('done'),
       onError: () => events.push('error'),
@@ -70,6 +72,19 @@ function fixture() {
   }
   return { calls, events, request, parts, stop, rate, config: engine.config }
 }
+test('网页点播从明文切换到 AES-128 时整段交付，切回明文后恢复渐进加载和预读', () => {
+  const { request, calls, parts } = fixture()
+  Object.assign(parts[4], { cc: 1, encrypted: true, decryptdata: { method: 'AES-128' } })
+  request(3)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].config.highWaterMark, 131072)
+  request(4)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].config.highWaterMark, Number.MAX_SAFE_INTEGER)
+  request(5)
+  assert.equal(calls.length, 6)
+  assert.equal(calls[2].config.highWaterMark, 131072)
+})
 test('切换倍速立即补充预读，完成一个补一个，降速和关闭时取消超量请求', () => {
   const { calls, request, rate, stop, config } = fixture()
   request(0)

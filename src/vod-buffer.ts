@@ -224,6 +224,11 @@ export function bufferVod(engine: Hls, origin = location.origin, initial = defau
       if (ctx.rangeEnd || frag.encrypted || frag.gap) {
         cursor = undefined
         trim()
+        // Keep FetchLoader's streaming path, but flush AES-128 only at EOF.
+        // Infinity also returns the full payload on success after the progress
+        // callback may have transferred its buffer to the transmuxer worker.
+        if (frag.encrypted && frag.decryptdata?.method === 'AES-128')
+          return this.active.load(ctx, { ...config, highWaterMark: Number.MAX_SAFE_INTEGER }, cb)
         return this.active.load(ctx, config, cb)
       }
       const pending = queue.get(frag)
