@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import Hls from 'hls.js'
+import { mobileControls } from './client'
 import { local } from './transfer-client'
 import { isPhonePlayback, localPriority } from './shared/phone'
 import { bufferVod, defaultBuffer, type BufferSettings } from './vod-buffer'
@@ -541,7 +542,11 @@ onBeforeUnmount(() => {
               {{ [film.year, film.area, film.category, info].filter(Boolean).join(' · ') }}
             </div>
             <div class="row video-actions">
-              <button class="phone-download" @click="downloadToPhone({ film, part, line })">
+              <button
+                v-if="mobileControls"
+                class="phone-download"
+                @click="downloadToPhone({ film, part, line })"
+              >
                 <Smartphone :size="16" />下载到手机
               </button>
               <button @click="options?.showModal()"><Settings2 :size="16" />播放设置</button>

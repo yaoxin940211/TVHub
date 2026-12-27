@@ -19,6 +19,7 @@ import {
   SignalZero,
 } from '@lucide/vue'
 import {
+  mobileControls,
   now,
   state,
   channels,
@@ -235,7 +236,7 @@ onUnmounted(() => {
         </a>
       </nav>
       <div class="right">
-        <PhoneDownload v-if="isVod && !isDownloads" ref="phone" />
+        <PhoneDownload v-if="mobileControls && isVod && !isDownloads" ref="phone" />
         <div class="clock">
           {{ today }} <strong>{{ time(now) }}</strong>
         </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { mobileControls } from './client'
 import { local } from './transfer-client'
 import { ref, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
 import { Play, Search, X, ChevronLeft, ChevronRight, Heart, Film as FilmIcon, Layers } from '@lucide/vue'
@@ -97,7 +98,8 @@ onBeforeUnmount(() => {
   <main v-else-if="manager" class="vod">
     <DownloadQueue v-if="local" page />
     <p v-else class="empty">
-      请在服务电脑上用 127.0.0.1 或 localhost 管理下载。手机可在点播页选择「下载到手机」。
+      请在服务电脑上用 127.0.0.1 或 localhost 管理下载。
+      <template v-if="mobileControls">手机可在点播页选择「下载到手机」。</template>
     </p>
   </main>
   <Player v-else-if="film" :id="film" :back="back" :liked="liked.includes(film)" @like="favorite(film)" />

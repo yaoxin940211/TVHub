@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  usesMobileControls,
   playerKey,
   soundControl,
   stagePoint,
@@ -9,6 +10,14 @@ import {
   seekTarget,
   wheelSteps,
 } from '../src/player-input.ts'
+
+test('手机横竖屏使用相同控件，鼠标操作的触屏电脑保留桌面控件', () => {
+  assert.equal(usesMobileControls('Windows NT 10.0', false, true), false)
+  assert.equal(usesMobileControls('Windows NT 10.0', true, true), false)
+  assert.equal(usesMobileControls('iPhone', false, true), true)
+  assert.equal(usesMobileControls('Android Mobile', true, false), true)
+  assert.equal(usesMobileControls('Mozilla/5.0', true, false), true)
+})
 
 test('直播与点播上下键只调音量，直播左右换台，点播左右快退快进', () => {
   for (const live of [true, false]) {
