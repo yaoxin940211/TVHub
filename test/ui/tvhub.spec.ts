@@ -522,6 +522,7 @@ test('管理员登录和退出只使用当前临时实例', async ({ page, previ
 test('出口监控仅管理员可读，手机上可以查看实时流量、切换原因和历史记录', async ({ page, preview }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   expect((await page.request.get('/api/admin/egress')).status()).toBe(401)
+  expect((await page.request.get('/api/admin/egress/sources')).status()).toBe(401)
   await page.goto('/admin')
   const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
     .split('\n')[1]
@@ -572,7 +573,24 @@ test('出口监控仅管理员可读，手机上可以查看实时流量、切�
     await button('仅看切换').click()
     await page.getByLabel('搜索片名或线路').fill('春日')
     await expect(page.getByText('春日 · 第1集')).toBeVisible()
+    const evidence = db.prepare('INSERT INTO route_evidence VALUES(?,?,?,?,?,?,?,?,?,?)')
+    evidence.run('cdn.test', '春日 · 第1集', '高清', 0, now, now, 0, 0, now, now)
+    evidence.run('stream.test', '冬夜 · 正片', '全站', now, now, 0, 0, 0, 0, now)
+    await button('片源统计').click()
+    const panel = page.getByRole('region', { name: '片源统计' })
+    await expect(panel.getByText('冬夜 · 正片')).toBeVisible()
+    await panel.getByRole('button', { name: /必须代理/ }).click()
+    await expect(panel.getByText('直连 · 地区限制')).toBeVisible()
+    await expect(panel.getByText('冬夜 · 正片')).toHaveCount(0)
+    await panel.getByLabel('搜索片名、线路或域名').fill('stream.test')
+    await expect(panel.getByText('没有符合筛选条件的片源')).toBeVisible()
+    await panel.getByRole('button', { name: /双出口可用/ }).click()
+    await expect(panel.getByText('冬夜 · 正片')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await button('历史记录').click()
+    await expect(page.getByLabel('搜索片名或线路')).toHaveValue('春日')
   } finally {
+    db.prepare("DELETE FROM route_evidence WHERE host IN ('cdn.test','stream.test')").run()
     db.prepare("DELETE FROM egress WHERE id IN ('current','past')").run()
     db.close()
   }
