@@ -160,6 +160,7 @@ export function installMedia(
   live?: (id: string) => string[],
   fetchMedia = openRemote,
   cache?: VideoCache,
+  playbackFile?: (key: string) => string | undefined,
 ) {
   const secret = randomBytes(32)
   const vodGet = meter(fetchMedia, 'vod')
@@ -259,7 +260,26 @@ export function installMedia(
     res.sendStatus(urls.length ? 502 : 404)
   })
   const serve: RequestHandler = async (req, res) => {
-    const key = String(res.locals.mediaKey ?? req.params.key).replace(/\.(?:m3u8|mp4|ts|m4s|aac)$/, '')
+    const requested = String(res.locals.mediaKey ?? req.params.key)
+    if (/^v\d+-\d+-\d+\.[a-f0-9]{24}\.mp4$/.test(requested)) {
+      const file = playbackFile?.(requested)
+      if (!file) return res.sendStatus(404)
+      trackStream(
+        req.socket.remoteAddress || '',
+        deviceName(req.get('User-Agent') || ''),
+        '点播',
+        res.locals.playbackTitle || '影视点播',
+        '本地成片',
+      )
+      res.set('Cache-Control', 'private, no-store').type('video/mp4')
+      res.sendFile(file, { cacheControl: false, dotfiles: 'allow' }, (error) => {
+        if (!error || res.destroyed) return
+        if (res.headersSent) return res.destroy()
+        res.sendStatus('status' in error && error.status === 416 ? 416 : 404)
+      })
+      return
+    }
+    const key = requested.replace(/\.(?:m3u8|mp4|ts|m4s|aac)$/, '')
     const entry = /^v\d+-\d+-\d+$/.test(key) ? vod(key) : undefined
     const mp4 = !!entry && /\.mp4(?:\?|$)/i.test(entry)
     const item = entry

@@ -1,9 +1,11 @@
 import { readCatalog } from './catalog.ts'
 import { db } from './library.ts'
-import { pick } from './vod-api.ts'
+import { pick, type SavedPaths } from './vod-api.ts'
 import { digest, progress, type Progress } from './viewers.ts'
 import type { Route } from './vod.ts'
 import { knownDuration } from './media.ts'
+import { episodeVersion } from './download-catalog.ts'
+import { compatible, versionOf, type Version } from './quality.ts'
 
 export const ticks = 10000000
 export const groups = ['电影', '电视剧', '动漫', '综艺', '纪录片', '短剧'].map((name, i) => ({
@@ -23,12 +25,21 @@ export type Title = {
   genre: string
   updated: string
 }
-type Track = { route: string; path: string; label: string; key: string; provider: string }
+type Track = {
+  route: string
+  path: string
+  local?: string
+  version?: Version
+  label: string
+  key: string
+  provider: string
+}
 export function lookup(id: string) {
   if (!/^[a-f0-9]{32}$/.test(id)) return
   return db.prepare('SELECT * FROM vod_titles WHERE film=?').get(id.slice(0, 24)) as Title | undefined
 }
-export function tracks(film: string) {
+export function tracks(film: string, savedPaths?: SavedPaths) {
+  const saved = savedPaths?.(film)
   const parts = new Map<string, Track[]>()
   const rows = pick(film)
   for (const row of rows) {
@@ -42,7 +53,11 @@ export function tracks(film: string) {
         const track = {
           route,
           path,
-          key,
+          local: saved?.get(path),
+          key: e.key,
+          version: saved?.size
+            ? episodeVersion(r.version || versionOf(String(row.name), String(row.remark), r.code), e.label)
+            : undefined,
           label: e.label,
           provider:
             row.provider +
@@ -54,14 +69,23 @@ export function tracks(film: string) {
       }
     }
   }
+  // Movie tracks can also include trailers, alternate cuts and separate parts.
+  if (saved?.size) {
+    for (const lines of parts.values()) {
+      const first = lines[0]
+      const preferred = (line: Track) =>
+        Number(!!line.local && line.key === first.key && compatible(first.version, line.version))
+      lines.sort((a, b) => preferred(b) - preferred(a))
+    }
+  }
   const keys = [...parts.keys()]
   if (keys.every((k) => /^n\d+$/.test(k))) keys.sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
   return { rows, keys, parts }
 }
-export function locate(id: string) {
+export function locate(id: string, savedPaths?: SavedPaths) {
   const title = lookup(id)
   if (!title) return
-  const tree = tracks(title.film)
+  const tree = tracks(title.film, savedPaths)
   const index =
     title.category === '电影' && id === movieId(title.film)
       ? 0
@@ -86,16 +110,16 @@ export function userData(id: string, p?: Progress) {
 }
 export function mediaSources(base: string, lines: Track[], p?: Progress) {
   return lines.map((l) => {
-    const path = base + l.path
-    const container = l.path.endsWith('.mp4') ? 'mp4' : 'm3u8'
+    const path = l.local || l.path
+    const container = path.endsWith('.mp4') ? 'mp4' : 'm3u8'
     return {
       Id: l.path.split('/').pop()!.split('.')[0],
       Name: l.provider,
       Protocol: 'Http',
       Type: 'Default',
-      Path: path,
+      Path: base + path,
       Container: container,
-      DirectStreamUrl: l.path,
+      DirectStreamUrl: path,
       SupportsDirectPlay: true,
       SupportsDirectStream: true,
       SupportsTranscoding: false,
@@ -109,7 +133,7 @@ export function mediaSources(base: string, lines: Track[], p?: Progress) {
     }
   })
 }
-export function library(server: string, user: string, base: string) {
+export function library(server: string, user: string, base: string, savedPaths?: SavedPaths) {
   const common = {
     ServerId: server,
     LocationType: 'FileSystem',
@@ -211,7 +235,7 @@ export function library(server: string, user: string, base: string) {
     if (group) return folder(group)
     const t = lookup(id)
     if (!t) return
-    const tree = tracks(t.film)
+    const tree = tracks(t.film, savedPaths)
     if (id === movieId(t.film)) return card(t, tree)
     if (t.category === '电影') return
     if (id === seasonId(t.film)) return card(t, tree, undefined, true)
@@ -219,7 +243,7 @@ export function library(server: string, user: string, base: string) {
     if (i >= 0) return card(t, tree, i)
   }
   function children(t: Title, episodes: boolean) {
-    const tree = tracks(t.film)
+    const tree = tracks(t.film, savedPaths)
     return episodes ? tree.keys.map((_, i) => card(t, tree, i)) : [card(t, tree, undefined, true)]
   }
   async function list(q: Record<string, string>, start: number, limit: number) {

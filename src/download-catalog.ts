@@ -22,7 +22,13 @@ export type Follow = { film: string; name: string; source: number; code: string;
 export function mediaFingerprint(url: string) {
   return createHash('sha256').update(url).digest('hex')
 }
-export function downloadOptions(library: DatabaseSync, film: string) {
+export function episodeVersion(base: Version, label: string) {
+  const detail = versionOf(label)
+  const version = { ...base }
+  for (const k of ['kind', 'audio', 'edition', 'resolution'] as const) if (detail[k]) version[k] = detail[k]
+  return version
+}
+export function downloadOptions(library: DatabaseSync, film: string, onlyKey?: string) {
   const rows = library
     .prepare(
       `SELECT v.*,s.title FROM vod v JOIN sources s ON s.id=v.source WHERE v.film=? AND s.enabled=1 ORDER BY v.id`,
@@ -30,17 +36,16 @@ export function downloadOptions(library: DatabaseSync, film: string) {
     .all(film)
   const list = new Map<string, MediaItem>()
   for (const row of rows) {
+    if (onlyKey && !onlyKey.startsWith('v' + row.id + '-')) continue
     const routes: Route[] = JSON.parse(String(row.routes))
     for (const [i, line] of routes.entries()) {
       for (const [j, item] of line.episodes.entries()) {
         const ext = item.url.match(/\.(m3u8|mp4)(?:\?|$)/i)?.[1]
         if (!ext) continue
-        const path = '/media/v' + row.id + '-' + i + '-' + j + '.' + ext.toLowerCase()
-        const detail = versionOf(item.label)
+        const key = 'v' + row.id + '-' + i + '-' + j
+        if (onlyKey && key !== onlyKey) continue
+        const path = '/media/' + key + '.' + ext.toLowerCase()
         const base = line.version || versionOf(String(row.name), String(row.remark), line.code)
-        const version = { ...base }
-        for (const k of ['kind', 'audio', 'edition', 'resolution'] as const)
-          if (detail[k]) version[k] = detail[k]
         list.set(path, {
           url: item.url,
           path,
@@ -53,7 +58,7 @@ export function downloadOptions(library: DatabaseSync, film: string) {
           label: item.label,
           episode: item.key || episodeKey(item.label),
           title: row.name + ' · ' + item.label + ' · ' + row.title,
-          version,
+          version: episodeVersion(base, item.label),
           fingerprint: mediaFingerprint(item.url),
         })
       }

@@ -4,6 +4,8 @@ import { installViewers } from '../src/viewers.ts'
 import { installEmby } from '../src/emby.ts'
 import { installIptv, liveUrls } from '../src/iptv.ts'
 import { installMedia } from '../src/media.ts'
+import { installDownloads } from '../src/downloads.ts'
+import { downloadOptions } from '../src/download-catalog.ts'
 import { resolveVod, installVod } from '../src/vod-api.ts'
 import { installPlayback } from '../src/playback-api.ts'
 import { VideoCache } from '../src/video-cache.ts'
@@ -11,7 +13,7 @@ import { runtimeSnapshot, history } from '../src/runtime.ts'
 import { rm } from 'node:fs/promises'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { listenOnLoopback } from './helpers/listen.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,10 +36,18 @@ test('局域网订阅和跨客户端播放', async (t) => {
   const cache = new VideoCache()
   await cache.ready
   const app = express()
+  app.use((_req, res, next) => {
+    res.locals.local = app.locals.allowQueue === true
+    next()
+  })
   installPlayback(app, cache)
   installAuth(app)
   const serverId = installViewers(app)
-  installVod(app)
+  const downloads = installDownloads(app, db, join(tmp, 'downloads'), async (_url, _work, file) => {
+    writeFileSync(file, 'saved-video')
+    return 11
+  })
+  installVod(app, cache, downloads.savedPaths)
   installIptv(app)
   const upstream: string[] = []
   const ts = Buffer.alloc(188, 0)
@@ -45,17 +55,27 @@ test('局域网订阅和跨客户端播放', async (t) => {
   installEmby(
     app,
     serverId,
-    installMedia(app, resolveStream, resolveVod, liveUrls, async (url) => {
-      upstream.push(url)
-      const body = url.endsWith('.ts')
-        ? ts
-        : '#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nseg.ts\n#EXT-X-ENDLIST'
-      return Object.defineProperty(new Response(body), 'url', { value: url })
-    }),
+    installMedia(
+      app,
+      resolveStream,
+      resolveVod,
+      liveUrls,
+      async (url) => {
+        upstream.push(url)
+        const body = url.endsWith('.ts')
+          ? ts
+          : '#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nseg.ts\n#EXT-X-ENDLIST'
+        return Object.defineProperty(new Response(body), 'url', { value: url })
+      },
+      undefined,
+      downloads.playbackFile,
+    ),
+    downloads.savedPaths,
   )
   const server = await listenOnLoopback(app)
   t.after(async () => {
     server.close()
+    downloads.close()
     db.close()
     process.chdir(cwd)
     await rm(tmp, { force: true, recursive: true, maxRetries: 8, retryDelay: 125 })
@@ -322,6 +342,56 @@ test('局域网订阅和跨客户端播放', async (t) => {
     await call('/Sessions/Playing/Stopped', { ...body, PlayedToEnd: true }, b.AccessToken)
     assert.equal((await get(prefix + '/Resume')).TotalRecordCount, 0)
     assert.equal((await get(prefix + '/' + id)).UserData.Played, true)
+  })
+  await t.test('局域网和 Emby 优先读取备用线路已下载的同集成片，支持并发拖动，停用后收回', async () => {
+    const headers = { 'X-Emby-Token': a.AccessToken }
+    const get = async (path: string) => (await fetch(base + path, { headers })).json()
+    const shows = await get(prefix + '?IncludeItemTypes=Series')
+    const episodes = '/Shows/' + shows.Items[0].Id + '/Episodes'
+    const id = (await get(episodes)).Items[1].Id
+    const film = id.slice(0, 24)
+    const path = [...downloadOptions(db, film).values()].find((v) => v.source === 6)!.path
+    app.locals.allowQueue = true
+    const added = await (await call('/api/downloads', { action: 'add', film, paths: [path] })).json()
+    const job = added.jobs[0]
+    for (let i = 0; i < 50; i++) {
+      if ((await get('/api/downloads')).jobs[0].state === 'done') break
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    app.locals.allowQueue = false
+    upstream.length = 0
+    const detail = await get('/api/vod/' + film)
+    const local = detail.routes[1].episodes[0].local
+    assert.ok(local?.startsWith('/media/') && local.endsWith('.mp4'))
+    assert.equal(detail.routes[0].episodes[0].local, undefined)
+    for (const secret of [job.id, job.file, tmp, 'example.org', '/api/downloads'])
+      assert.ok(!JSON.stringify(detail).includes(secret))
+    assert.equal((await call('/api/downloads/' + job.id + '/play')).status, 403)
+    const play = await get('/Items/' + id + '/PlaybackInfo')
+    assert.equal(play.MediaSources[0].DirectStreamUrl, local)
+    assert.equal(play.MediaSources[0].Container, 'mp4')
+    assert.equal((await get(episodes)).Items[1].Path, base + local)
+    const stream = '/Videos/' + id + '/stream'
+    assert.equal((await fetch(base + stream)).status, 401)
+    const [first, last] = await Promise.all([
+      fetch(base + local, { headers: { Range: 'bytes=0-4' } }),
+      fetch(base + stream, { headers: { ...headers, Range: 'bytes=-5' } }),
+    ])
+    assert.equal(first.status, 206)
+    assert.equal(first.headers.get('content-range'), 'bytes 0-4/11')
+    assert.equal(first.headers.get('content-type'), 'video/mp4')
+    assert.equal(await first.text(), 'saved')
+    assert.equal(await last.text(), 'video')
+    assert.equal((await fetch(base + local, { headers: { Range: 'bytes=11-' } })).status, 416)
+    assert.equal((await fetch(base + local, { method: 'HEAD' })).headers.get('content-length'), '11')
+    db.exec('UPDATE sources SET enabled=0 WHERE id=6')
+    assert.equal((await call(local)).status, 404)
+    assert.deepEqual(upstream, [])
+    db.exec('UPDATE sources SET enabled=1 WHERE id=6')
+    await rm(join(tmp, 'downloads', job.file))
+    assert.equal((await call(local)).status, 404)
+    assert.equal((await get('/api/vod/' + film)).routes[1].episodes[0].local, undefined)
+    assert.match(await (await call(path)).text(), /EXTM3U/)
   })
   await t.test('重置密码和删除账号即时撤销会话', async () => {
     await account({ action: 'reset', id: a.User.Id, password: 'new-pass-123' })

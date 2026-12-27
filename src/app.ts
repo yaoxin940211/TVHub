@@ -95,7 +95,7 @@ export function createService(port: number, localOnly: boolean, development = fa
   const videoCache = new VideoCache()
   const downloads = installDownloads(app, db, undefined, undefined, videoCache)
   server.once('close', installPhoneDownloads(app, db, downloads.completedFile, { cache: videoCache }))
-  installVod(app, videoCache, downloads.localFile)
+  installVod(app, videoCache, downloads.savedPaths)
   installPlayback(app, videoCache)
   installMonitor(app, videoCache, downloads)
   const updates = createUpdateChecker()
@@ -217,8 +217,16 @@ export function createService(port: number, localOnly: boolean, development = fa
     }
   })
   installIptv(app)
-  const serveMedia = installMedia(app, resolveStream, resolveVod, liveUrls, undefined, videoCache)
-  installEmby(app, serverId, serveMedia)
+  const serveMedia = installMedia(
+    app,
+    resolveStream,
+    resolveVod,
+    liveUrls,
+    undefined,
+    videoCache,
+    downloads.playbackFile,
+  )
+  installEmby(app, serverId, serveMedia, downloads.savedPaths)
   if (!development) {
     installAssets(app)
     app.get(['/admin', '/vod'], (_req, res) => res.sendFile('index.html', { root: 'dist' }))
