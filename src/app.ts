@@ -4,6 +4,7 @@ import { parseRule, readRules } from './vod-rules.ts'
 import { installAssets, catalogJson } from './assets.ts'
 import { StoreSubscriptions } from './stores.ts'
 import { subscriptions } from './subscriptions.ts'
+import { importSources } from './import-sources.ts'
 import { installPlayback } from './playback-api.ts'
 import { installMonitor } from './monitor.ts'
 import { createUpdateChecker, installUpgrade } from './updates.ts'
@@ -214,23 +215,15 @@ export function createService(port: number, localOnly: boolean, development = fa
   app.post('/api/admin/add', (req, res) => {
     try {
       const { title, kind, address } = req.body || {}
-      if (kind === 'batch') {
-        const entries = subscriptions(address, req.body.defaultKind === 'vod' ? 'vod' : 'list')
-        const exists = db.prepare('SELECT 1 FROM sources WHERE kind=? AND address=?')
-        const ids: number[] = []
-        db.exec('BEGIN IMMEDIATE')
-        try {
-          for (const entry of entries) {
-            if (!exists.get(entry.kind, entry.address))
-              ids.push(addSource(entry.title, entry.kind, entry.address))
-          }
-          db.exec('COMMIT')
-        } catch (e) {
-          db.exec('ROLLBACK')
-          throw e
-        }
-        for (const id of ids) void syncSource(id)
-        return res.json({ added: ids.length, skipped: entries.length - ids.length })
+      if (kind === 'file' || kind === 'batch') {
+        const entries =
+          kind === 'file'
+            ? req.body.sources
+            : subscriptions(address, req.body.defaultKind === 'vod' ? 'vod' : 'list')
+        const result = importSources(db, entries)
+        for (const id of result.sources) void syncSource(id)
+        for (const id of result.stores) stores.change('sync', id)
+        return res.json({ added: result.added, skipped: result.skipped })
       }
       if (
         !['list', 'epg', 'inline', 'vod'].includes(kind) ||
