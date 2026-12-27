@@ -1,7 +1,13 @@
 import type { Line, Channel, ChannelList } from './shared/live'
 export type { Line, Channel, Program } from './shared/live'
 import { rank } from './quality'
+import { usesMobileControls } from './player-input'
 import { computed, ref } from 'vue'
+export const mobileControls = usesMobileControls(
+  navigator.userAgent,
+  matchMedia('(pointer: coarse)').matches,
+  matchMedia('(hover: hover)').matches,
+)
 export const state = ref<ChannelList>({
   rows: [],
   pending: 0,

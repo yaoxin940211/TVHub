@@ -23,6 +23,7 @@ import {
 import PlayerTimeline from './PlayerTimeline.vue'
 import PlayerHelp from './PlayerHelp.vue'
 import PlayerList from './PlayerList.vue'
+import { mobileControls } from './client'
 import { controlTimeout, playerScreen } from './player-screen'
 import { inPlayer, playerKey, seekTarget, soundControl, wheelSteps } from './player-input'
 import { playerGestures } from './player-gestures'
@@ -395,7 +396,12 @@ onBeforeUnmount(() => {
           >
             <ListVideo :size="21" /><span>{{ live ? '频道' : '选集' }}</span>
           </button>
-          <button title="操作说明 (?)" aria-label="操作说明" @click="showPanel('help')">
+          <button
+            v-if="!mobileControls"
+            title="操作说明 (?)"
+            aria-label="操作说明"
+            @click="showPanel('help')"
+          >
             <CircleHelp :size="20" />
           </button>
         </div>

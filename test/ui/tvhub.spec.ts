@@ -65,6 +65,16 @@ for (const [width, height] of [
   })
 }
 
+test('电脑播放页保留操作说明和本机下载，隐藏手机下载入口', async ({ page }) => {
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
+  await page.goto(href!)
+  await expect(page.getByRole('button', { name: '下载视频' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^(下载到手机|手机下载中心)$/ })).toHaveCount(0)
+  await page.getByRole('button', { name: '操作说明' }).click()
+  await expect(page.getByRole('dialog', { name: '操作说明' })).toBeVisible()
+})
+
 test('播放页可以切换线路和分集', async ({ page }) => {
   await page.goto('/')
   const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
@@ -82,6 +92,23 @@ test('播放页可以切换线路和分集', async ({ page }) => {
 
 test.describe('手机全屏', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } })
+
+  test('手机点播和横屏直播隐藏操作说明，保留下载和列表', async ({ page }) => {
+    await page.route('**/api/status', (r) => r.fulfill({ json: { api: 2, service: 'TVHub', local: false } }))
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
+    await page.goto(href!)
+    const help = page.getByRole('button', { name: '操作说明' })
+    await expect(page.getByRole('button', { name: '下载到手机' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '下载视频' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: '下载管理' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '选集', exact: true })).toBeVisible()
+    await expect(help).toHaveCount(0)
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.goto('/?view=0')
+    await expect(page.getByRole('button', { name: '频道列表', exact: true })).toBeVisible()
+    await expect(help).toHaveCount(0)
+  })
 
   test('仅支持视频全屏时，点播全屏按钮直接调用当前视频的系统控件', async ({ page }) => {
     await page.addInitScript(() => {
@@ -259,7 +286,9 @@ test('手机下载完成并关闭页面后，其他设备直读成片，暂停�
   await expect.poll(cancel).toBe(204)
 })
 
-test('只有管理员可修改手机下载保留时间，保存后刷新生效且不缩短已有任务', async ({ page, preview }) => {
+const phoneTest = test.extend({ hasTouch: true, isMobile: true })
+
+phoneTest('只有管理员可修改手机下载保留时间，保存后刷新生效且不缩短已有任务', async ({ page, preview }) => {
   const endpoint = '/api/admin/phone-retention'
   const headers = { 'X-TVHub': '1' }
   const post = (hours: unknown, extra: Record<string, string> = headers) =>
@@ -311,7 +340,7 @@ test('下载队列按状态筛选并打开本地播放', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: '本地播放' })).toBeHidden()
 })
 
-test('局域网视图仅显示手机保存，直接访问管理页不请求队列', async ({ page }) => {
+test('局域网电脑窄窗口不显示手机下载，直接访问管理页不请求队列', async ({ page }) => {
   let requests = 0
   page.on('request', (r) => {
     if (r.url().includes('/api/downloads')) requests++
@@ -321,13 +350,14 @@ test('局域网视图仅显示手机保存，直接访问管理页不请求队�
   await page.goto('/')
   const href = await page.locator('.poster a[title="星海列车"]').getAttribute('href')
   await page.goto(href!)
-  const mobile = page.getByRole('button', { name: '下载到手机' })
-  await expect(mobile).toBeVisible()
+  await expect(page.getByRole('button', { name: '播放设置' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^(下载到手机|手机下载中心)$/ })).toHaveCount(0)
   await expect(page.getByRole('link', { name: '下载管理' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '下载视频' })).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321)
   await page.goto('/vod?downloads=1')
   await expect(page.getByText(/请在服务电脑上用/)).toBeVisible()
+  await expect(page.getByText(/下载到手机/)).toHaveCount(0)
   await expect(page.locator('.job')).toHaveCount(0)
   expect(requests).toBe(0)
 })

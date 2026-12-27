@@ -1,3 +1,8 @@
+// 手机接上鼠标后仍用移动界面，触屏电脑则按主要输入方式判断。
+export function usesMobileControls(userAgent: string, coarse: boolean, hover: boolean) {
+  return /\b(?:Mobile|iPhone|iPad|iPod)\b/i.test(userAgent) || (coarse && !hover)
+}
+
 type Key = Pick<KeyboardEvent, 'key'> & Partial<KeyboardEvent>
 const common = {
   ArrowUp: 'louder',
