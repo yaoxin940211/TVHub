@@ -49,6 +49,7 @@ let hls: Hls | undefined,
   seq = 0,
   watchdog = 0,
   canSave = false,
+  lastPosition = -1,
   lastSaved = 0
 let pendingTime: number | undefined
 let tune: ReturnType<typeof bufferVod> | undefined
@@ -207,8 +208,11 @@ function remember(finished = false) {
     v.seeking
   )
     return
-  if (recordProgress(props.id, film.value?.category === '电影', line.value, part.value, v, finished))
-    lastSaved = Date.now()
+  // 暂停后退出时，避免覆盖其他页面更新或删除的记录。
+  if (v.paused && !finished && !syncWarning.value && lastPosition === v.currentTime) return
+  recordProgress(props.id, film.value?.category === '电影', line.value, part.value, v, finished)
+  lastPosition = v.currentTime
+  lastSaved = Date.now()
 }
 function flush() {
   remember()
@@ -223,6 +227,7 @@ function release() {
   clearInterval(cacheTimer)
   clearTimeout(watchdog)
   canSave = false
+  lastPosition = -1
   tune = undefined
   hls?.destroy()
   hls = undefined

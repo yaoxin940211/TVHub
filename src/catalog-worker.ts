@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { reader, type CatalogRequests } from './catalog-query.ts'
 import { updateSearch } from './search-index.ts'
-import { applyMaintenance } from './maintenance.ts'
+import { applyMaintenance, isPlaybackWrite } from './maintenance.ts'
 import { reason } from './network.ts'
 
 const { file, writer, indexed, pressure, interactive } = workerData
@@ -34,7 +34,7 @@ port.on('message', async ({ id, type, data }) => {
   try {
     let result: unknown
     if (interactive) {
-      if (type !== 'maintain' || !['progress', 'checked'].includes(data.action)) throw Error('无效的播放写入')
+      if (type !== 'maintain' || !isPlaybackWrite(data)) throw Error('无效的播放写入')
       const task = serial.then(() => foreground(data))
       serial = task.then(
         () => {},

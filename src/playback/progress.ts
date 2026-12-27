@@ -1,4 +1,4 @@
-import { historyList, save, saveRemote, viewer, syncWarning } from '../vod-client'
+import { historyList, save, saveRemote, viewer } from '../vod-client'
 import type { Part, Source } from '../shared/vod'
 
 export function recordProgress(
@@ -10,18 +10,6 @@ export function recordProgress(
   finished: boolean,
 ) {
   const list = historyList()
-  // Closing a paused tab must not overwrite newer progress from another device.
-  const previous = list[id]
-  if (
-    viewer.value &&
-    v.paused &&
-    !finished &&
-    !syncWarning.value &&
-    previous?.route === line.id &&
-    previous.label === part.label &&
-    previous.time === v.currentTime
-  )
-    return
   list[id] = {
     route: line.id,
     episode: viewer.value && movie ? 'main' : part.key,
@@ -40,5 +28,4 @@ export function recordProgress(
           .slice(0, 100),
       ),
     )
-  return true
 }

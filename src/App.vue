@@ -7,6 +7,7 @@ import {
   Clapperboard,
   Heart,
   History,
+  Trash2,
   ListVideo,
   Settings,
   Search,
@@ -91,8 +92,18 @@ function changeView(i: number) {
   query.value = ''
 }
 function save(name: string) {
-  history.value = [name, ...history.value.filter((n) => n !== name)].slice(0, 50)
+  history.value = [name, ...read('recent').filter((n) => n !== name)].slice(0, 50)
   localStorage.setItem('recent', JSON.stringify(history.value))
+}
+function removeHistory(name: string) {
+  if (!confirm('删除「' + full(name) + '」的直播观看记录？')) return
+  try {
+    const next = read('recent').filter((n) => n !== name)
+    localStorage.setItem('recent', JSON.stringify(next))
+    history.value = next
+  } catch {
+    alert('删除观看记录失败，请检查浏览器存储权限')
+  }
 }
 function favorite(name: string) {
   const list = favorites.value
@@ -116,15 +127,13 @@ function stationKey(e: KeyboardEvent) {
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || e.defaultPrevented) return
   const button = e.target as HTMLElement
   if (!button.matches('.station')) return
+  const row = button.parentElement!
   const target =
-    e.key === 'ArrowDown'
-      ? button.nextElementSibling
-      : e.key === 'ArrowUp'
-        ? button.previousElementSibling
-        : null
-  if (target instanceof HTMLElement) {
+    e.key === 'ArrowDown' ? row.nextElementSibling : e.key === 'ArrowUp' ? row.previousElementSibling : null
+  const station = target?.querySelector<HTMLElement>('.station')
+  if (station) {
     e.preventDefault()
-    target.focus()
+    station.focus()
   }
 }
 let timer = 0,
@@ -145,7 +154,7 @@ watch(selected, () => {
   requestAnimationFrame(() => {
     const item = document.querySelector<HTMLElement>('.station.selected')
     if (!item) return
-    const list = item.parentElement!
+    const list = item.closest('.stations')!
     const y = item.getBoundingClientRect().top - list.getBoundingClientRect().top
     if (y < 0 || y + item.offsetHeight > list.clientHeight) list.scrollTop += y - list.clientHeight / 3
   })
@@ -293,32 +302,41 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="stations" @keydown="stationKey">
-        <button
-          v-for="c in shown"
-          :key="c.name"
-          class="station"
-          :class="{ selected: c.name === selected }"
-          :aria-current="c.name === selected ? 'true' : undefined"
-          @click="tune(c)"
-        >
-          <span class="logo"
-            ><img
-              v-if="stationLogo(c)"
-              :src="stationLogo(c)"
-              @error="brokenLogos.add(stationLogo(c))"
-              loading="lazy"
-              alt="" /><Radio v-else :size="24"
-          /></span>
-          <span class="detail"
-            ><strong>{{ full(c.name) }}</strong
-            ><span>{{
-              c.program?.title || (available(c) ? c.category + '频道' : '暂无节目信息')
-            }}</span></span
+        <div v-for="c in shown" :key="c.name" class="station-row">
+          <button
+            class="station"
+            :class="{ selected: c.name === selected }"
+            :aria-current="c.name === selected ? 'true' : undefined"
+            @click="tune(c)"
           >
-          <span class="levels" v-if="selected === c.name"><i></i><i></i><i></i><i></i></span>
-          <SignalZero v-else-if="!available(c)" :size="15" />
-          <Heart v-else-if="favorites.includes(c.name)" fill="currentColor" :size="14" />
-        </button>
+            <span class="logo"
+              ><img
+                v-if="stationLogo(c)"
+                :src="stationLogo(c)"
+                @error="brokenLogos.add(stationLogo(c))"
+                loading="lazy"
+                alt="" /><Radio v-else :size="24"
+            /></span>
+            <span class="detail"
+              ><strong>{{ full(c.name) }}</strong
+              ><span>{{
+                c.program?.title || (available(c) ? c.category + '频道' : '暂无节目信息')
+              }}</span></span
+            >
+            <span class="levels" v-if="selected === c.name"><i></i><i></i><i></i><i></i></span>
+            <SignalZero v-else-if="!available(c)" :size="15" />
+            <Heart v-else-if="favorites.includes(c.name)" fill="currentColor" :size="14" />
+          </button>
+          <button
+            v-if="view === 2"
+            class="remove-history"
+            title="删除观看记录"
+            :aria-label="'删除「' + full(c.name) + '」的观看记录'"
+            @click="removeHistory(c.name)"
+          >
+            <Trash2 :size="16" />
+          </button>
+        </div>
         <p class="empty" v-if="!shown.length">
           {{
             !channels.length && state.updating.length
