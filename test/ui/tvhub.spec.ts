@@ -80,6 +80,32 @@ test('播放页可以切换线路和分集', async ({ page }) => {
   await expect(page.locator('.episodes .chosen')).toContainText('第2集')
 })
 
+test.describe('手机全屏', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } })
+
+  test('仅支持视频全屏时，点播全屏按钮直接调用当前视频的系统控件', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(document, 'fullscreenEnabled', { value: false })
+      Object.defineProperties(HTMLVideoElement.prototype, {
+        webkitSupportsFullscreen: { value: true },
+        webkitEnterFullscreen: {
+          value(this: HTMLVideoElement) {
+            this.dataset.fullscreen = String(navigator.userActivation.isActive)
+          },
+        },
+      })
+    })
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
+    await page.goto(href!)
+    const video = page.locator('.player video')
+    await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(0)
+    await page.getByRole('button', { name: '全屏', exact: true }).tap()
+    await expect(video).toHaveAttribute('data-fullscreen', 'true')
+    await expect(page.locator('.player')).not.toHaveClass(/expanded|rotated/)
+  })
+})
+
 test('切换直播频道并查看节目单', async ({ page }) => {
   await page.goto('/?view=0')
   const channel = page.locator('.station').filter({ hasText: '海湾频道' })
