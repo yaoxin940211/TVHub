@@ -120,6 +120,8 @@ test('播放已下载影片时直读成片，不测速或请求原视频，拖�
   await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(0)
   await video.evaluate((v) => ((v as HTMLVideoElement).currentTime = 20))
   await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(1)
+  // WebKit 的原生媒体请求可能不经过 Playwright，直接核对实际解码的地址。
+  media.add(await video.evaluate((v) => new URL((v as HTMLVideoElement).currentSrc).pathname))
   expect([...media]).toHaveLength(1)
   expect([...media][0]).toMatch(/^\/media\/v\d+-\d+-\d+\.[a-f0-9]{24}\.mp4$/)
 })
@@ -159,6 +161,56 @@ test('管理员登录和退出只使用当前临时实例', async ({ page, previ
   await expect(page.getByRole('heading', { name: '媒体管理' })).toBeVisible()
   await page.getByRole('button', { name: '退出', exact: true }).click()
   await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible()
+})
+
+test('手机下载完成并关闭页面后，其他设备直读成片，暂停和拖动仍保持播放', async ({
+  page,
+  browser,
+  preview,
+}) => {
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="星海列车"]').getAttribute('href')
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  let cancel: () => Promise<number>
+  try {
+    await phone.goto(new URL(href!, preview.url).href)
+    const response = phone.waitForResponse(
+      (r) => r.url().endsWith('/api/phone-downloads') && r.request().method() === 'POST',
+    )
+    await phone.getByRole('button', { name: '下载到手机', exact: true }).tap()
+    const added = await response
+    const { token } = await added.json()
+    const headers = { 'X-TVHub': '1', 'X-TVHub-Phone': added.request().headers()['x-tvhub-phone'] }
+    cancel = async () =>
+      (await page.request.post('/api/phone-downloads/' + token + '/cancel', { headers })).status()
+    await expect(phone.getByRole('link', { name: '保存 MP4' })).toBeVisible({ timeout: 20000 })
+  } finally {
+    await phone.close()
+  }
+  const media = new Set<string>()
+  const events: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/media/') || path === '/api/playback/probe') media.add(path)
+    if (path === '/api/playback/event') events.push(request.postDataJSON().kind)
+  })
+  await page.goto(href!)
+  await expect(page.getByText('正在播放手机下载中心的成片')).toBeVisible()
+  await expect.poll(() => events).toContain('playing')
+  const video = page.locator('.player video')
+  await video.evaluate((v) => {
+    const player = v as HTMLVideoElement
+    player.pause()
+    player.currentTime = 20
+  })
+  await expect.poll(() => events).toContain('pause')
+  await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(1)
+  media.add(await video.evaluate((v) => new URL((v as HTMLVideoElement).currentSrc).pathname))
+  expect([...media]).toHaveLength(1)
+  expect([...media][0]).toMatch(/^\/media\/v\d+-\d+-\d+\.p[a-f0-9]{24}\.mp4$/)
+  expect(await cancel()).toBe(409)
+  await page.getByText('返回片库', { exact: true }).first().click()
+  await expect.poll(cancel).toBe(204)
 })
 
 test('只有管理员可修改手机下载保留时间，保存后刷新生效且不缩短已有任务', async ({ page, preview }) => {

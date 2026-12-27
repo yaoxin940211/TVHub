@@ -2,6 +2,7 @@
 import { computed, inject, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import Hls from 'hls.js'
 import { local } from './transfer-client'
+import { isPhonePlayback, localPriority } from './shared/phone'
 import { bufferVod, defaultBuffer, type BufferSettings } from './vod-buffer'
 import {
   playbackMode,
@@ -83,7 +84,9 @@ function lineDetails(r: Source) {
   const version = variant(r, ep)
   const result = tests.value[ep.path]
   const detail = ep.local
-    ? '已下载'
+    ? isPhonePlayback(ep.local)
+      ? '手机下载中心'
+      : '已下载'
     : probeLabel(result) || (r.health?.firstMs ? '首帧 ' + r.health.firstMs + ' ms' : '')
   return [versionTags({ ...version, resolution: result?.height ? undefined : version.resolution }), detail]
     .filter(Boolean)
@@ -148,11 +151,14 @@ function resetWait() {
   standby = undefined
 }
 function startEpisode(source: Source, episode: Part) {
-  const saved =
-    !locked.value && !episode.local
-      ? optionsFor(source, episode).find((choice) => choice.episode.local)
-      : undefined
-  void start(saved?.source || source, saved?.episode || episode)
+  if (!locked.value) {
+    for (const choice of optionsFor(source, episode)) {
+      if (localPriority(choice.episode.local) <= localPriority(episode.local)) continue
+      source = choice.source
+      episode = choice.episode
+    }
+  }
+  void start(source, episode)
 }
 function chooseEpisode(key: string) {
   const episode = line.value?.episodes.find((e) => e.key === key)
@@ -246,7 +252,8 @@ async function start(
     tune?.(speed.value)
   }
   const current = () => token === seq
-  if (!episode.local) report = playbackReport(v, episode.path, startedAt)
+  if (!episode.local || isPhonePlayback(episode.local))
+    report = playbackReport(v, episode.local || episode.path, startedAt)
   const alternates = () => (locked.value ? [] : optionsFor(source, episode, attempted, expectedDuration))
   let failing = false
   const fail = async () => {
@@ -403,7 +410,7 @@ async function start(
     engine.loadSource(mediaPath)
     engine.attachMedia(v)
   } else {
-    v.src = mediaPath
+    v.src = isPhonePlayback(mediaPath) && report ? mediaPath + '?play=' + report.id : mediaPath
     void play()
   }
 }
@@ -541,7 +548,8 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div v-if="line.provider" class="row cache-note">
-            <span v-if="part.local">正在播放服务电脑上的已下载视频</span>
+            <span v-if="isPhonePlayback(part.local)">正在播放手机下载中心的成片</span>
+            <span v-else-if="part.local">正在播放服务电脑上的已下载视频</span>
             <span v-else>本集缓存 {{ Math.floor(cacheInfo.cached * 100) }}%</span>
             <button
               v-if="local && !part.local"

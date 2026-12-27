@@ -7,6 +7,19 @@ import { defaultPhoneHours, validPhoneHours, type PhoneDownload } from './shared
 export const marker = '.tvhub-phone'
 export const folderPattern = /^merge-[a-zA-Z0-9]{6}$/
 
+export function validPhoneFile(root: string, dir: string, bytes: number) {
+  try {
+    const file =
+      lstatSync(root).isDirectory() &&
+      lstatSync(dir).isDirectory() &&
+      lstatSync(join(dir, marker)).isFile() &&
+      lstatSync(join(dir, 'video.mp4'))
+    return !!file && file.isFile() && bytes > 0 && file.size === bytes
+  } catch {
+    return false
+  }
+}
+
 export function phoneRetentionHours(db: DatabaseSync) {
   const value = db.prepare('SELECT hours FROM phone_settings WHERE id=1').get()?.hours
   return validPhoneHours(value) ? value : defaultPhoneHours
@@ -79,25 +92,13 @@ export function restoreReady(
     }
     let dir: string | undefined
     if (mode === 'merge' || mode === 'mp4') {
-      if (
-        typeof folder !== 'string' ||
-        !folderPattern.test(folder) ||
-        !lstatSync(root, { throwIfNoEntry: false })?.isDirectory()
-      ) {
+      if (typeof folder !== 'string' || !folderPattern.test(folder)) {
         forgetReady(db, id)
         continue
       }
       dir = join(root, folder)
-      const output = join(dir, 'video.mp4')
-      const file =
-        lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() &&
-        lstatSync(join(dir, marker), { throwIfNoEntry: false })?.isFile() &&
-        lstatSync(output, { throwIfNoEntry: false })
       if (
-        !file ||
-        !file.isFile() ||
-        !bytes ||
-        file.size !== bytes ||
+        !validPhoneFile(root, dir, bytes) ||
         (folders.has(item.fingerprint) && folders.get(item.fingerprint) !== dir)
       ) {
         forgetReady(db, id)

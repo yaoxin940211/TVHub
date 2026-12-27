@@ -44,6 +44,8 @@ test('健康评分根据近期成功、卡顿、首帧和解码能力选线，�
   assert.ok(rank({ health: live }, 'balanced', true, now + 5) < before)
   assert.ok(rank({ height: 2160, codec: 'hevc' }, 'quality', false) < rank({ height: 720 }))
   assert.ok(rank({ local: true }) > rank({ height: 2160, elapsed: 10 }))
+  const temporary = rank({ local: true, temporary: true })
+  assert.ok(rank({ local: true }) > temporary && temporary > rank({ cached: 1, height: 2160 }))
   const fast = { height: 720, elapsed: 300 },
     high = { height: 2160, elapsed: 1800 }
   assert.ok(rank(fast, 'smooth') > rank(high, 'smooth'))

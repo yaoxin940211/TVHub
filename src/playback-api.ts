@@ -5,6 +5,8 @@ import { deviceName, feedback, logEvent, session } from './runtime.ts'
 import { measure } from './measure.ts'
 import { reason } from './network.ts'
 import type { Route } from './vod.ts'
+import type { PlaybackReport } from './phone-playback.ts'
+import { isPhonePlayback } from './shared/phone.ts'
 
 export function mediaInfo(path: unknown) {
   if (typeof path !== 'string') return
@@ -46,7 +48,7 @@ export function mediaInfo(path: unknown) {
     }
   }
 }
-export function installPlayback(app: Express, cache: VideoCache) {
+export function installPlayback(app: Express, cache: VideoCache, report?: PlaybackReport) {
   const api = express.Router()
   app.use('/api/playback', api)
   api.use(
@@ -103,6 +105,11 @@ export function installPlayback(app: Express, cache: VideoCache) {
     const ip = req.socket.remoteAddress || ''
     if (!/^[0-9a-f]{16}$/.test(String(id))) return res.sendStatus(400)
     const key = ip + '/' + id
+    if (isPhonePlayback(path)) {
+      if (!['playing', 'pause', 'tick', 'stop', 'stall'].includes(kind)) return res.sendStatus(400)
+      report?.(req, path, 'web/' + id, kind === 'stop')
+      return res.end()
+    }
     if (kind === 'stop') {
       session(key, {}, true)
       return res.end()

@@ -2,6 +2,8 @@ import express, { type Express, type Request, type RequestHandler } from 'expres
 import { origin } from './iptv.ts'
 import { knownDuration } from './media.ts'
 import type { SavedPaths } from './vod-api.ts'
+import type { PlaybackReport } from './phone-playback.ts'
+import { isPhonePlayback } from './shared/phone.ts'
 import {
   authenticate,
   identity,
@@ -37,7 +39,13 @@ function token(req: Request) {
     ''
   )
 }
-export function installEmby(app: Express, serverId: string, serve: RequestHandler, savedPaths?: SavedPaths) {
+export function installEmby(
+  app: Express,
+  serverId: string,
+  serve: RequestHandler,
+  savedPaths?: SavedPaths,
+  playbackReport?: PlaybackReport,
+) {
   const api = express.Router()
   const info = (req: Request) => ({
     Id: serverId,
@@ -148,9 +156,13 @@ export function installEmby(app: Express, serverId: string, serve: RequestHandle
     revoke(res.locals.key)
     res.sendStatus(204)
   })
-  api.post(['/Sessions/Capabilities', '/Sessions/Capabilities/Full', '/Sessions/Playing/Ping'], (_req, res) =>
-    res.sendStatus(204),
-  )
+  const sessionKey = (token: string, id: string) => 'emby/' + token.slice(0, 32) + '/' + id.slice(0, 128)
+  api.post('/Sessions/Playing/Ping', (req, res) => {
+    const b = { ...lower(req.query), ...lower(req.body) }
+    if (b.playsessionid) playbackReport?.(req, undefined, sessionKey(res.locals.key, b.playsessionid), false)
+    res.sendStatus(204)
+  })
+  api.post(['/Sessions/Capabilities', '/Sessions/Capabilities/Full'], (_req, res) => res.sendStatus(204))
   api.get('/Sessions', (_req, res) =>
     res.json([
       {
@@ -308,9 +320,11 @@ export function installEmby(app: Express, serverId: string, serve: RequestHandle
     (req, res, next) => {
       const item = locate(String(req.params.id), savedPaths)
       if (!item) return res.sendStatus(404)
-      const source = lower(req.query).mediasourceid
+      const { mediasourceid: source, playsessionid } = lower(req.query)
       const line = item.lines.find((l) => l.path.split('/').pop()!.split('.')[0] === source) || item.lines[0]
       const path = line.local && !/\.(m3u8|ts)$/i.test(req.path) ? line.local : line.path
+      if (isPhonePlayback(path) && playsessionid)
+        res.locals.playbackSession = sessionKey(res.locals.key, playsessionid)
       res.locals.mediaKey = path.slice('/media/'.length)
       res.locals.playbackTitle = item.title.name + ' · ' + line.label
       res.locals.playbackSource = line.provider
@@ -328,7 +342,7 @@ export function installEmby(app: Express, serverId: string, serve: RequestHandle
   const report: RequestHandler = async (req, res) => {
     const b = { ...lower(req.query), ...lower(req.body) }
     const id = String(req.params.id || b.itemid || '')
-    const item = locate(id)
+    const item = locate(id, savedPaths)
     if (!item) return res.sendStatus(404)
     const film = item.title.film,
       user = res.locals.user.id
@@ -338,6 +352,20 @@ export function installEmby(app: Express, serverId: string, serve: RequestHandle
       item.lines.find((l) => l.route === old?.route) ||
       item.lines[0]
     const played = req.path.toLowerCase().includes('/playeditems/')
+    if (!played && playbackReport) {
+      const stop =
+        req.method === 'DELETE' ||
+        /\/Stopped\/?$/i.test(req.path) ||
+        b.playedtoend === 'true' ||
+        b.playbackcompleted === 'true'
+      const selected = b.mediasourceid ? line : item.lines[0]
+      playbackReport(
+        req,
+        isPhonePlayback(selected.local) ? selected.local : undefined,
+        sessionKey(res.locals.key, b.playsessionid || id),
+        stop,
+      )
+    }
     const time = played ? 0 : Number(b.positionticks) / ticks
     const duration = Number(b.runtimeticks) / ticks || knownDuration(line.path) || old?.duration || 0
     if (

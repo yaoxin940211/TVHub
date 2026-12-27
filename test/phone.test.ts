@@ -208,7 +208,8 @@ test('服务重启恢复未过期成片，保留原期限、校验片库并重�
       db.close()
     }
     cleanup.push(stop)
-    return { db, url, client: createPhoneClient(url, device), stop }
+    const local = close.playback({ savedPaths: () => new Map(), playbackFile: () => undefined })
+    return { db, url, client: createPhoneClient(url, device), stop, local }
   }
   const first = await start()
   assert.equal(phoneRetentionHours(first.db), 48)
@@ -217,6 +218,8 @@ test('服务重启恢复未过期成片，保留原期限、校验片库并重�
   const paths = series(first.db, film, 3)
   await first.client.add(film, paths)
   const before = await first.client.list()
+  const firstPath = first.local.savedPaths(film).get(paths[0])
+  assert.ok(firstPath)
   assert.equal(before[0].minutesLeft, 72 * 60)
   const rows = JSON.stringify(first.db.prepare('SELECT * FROM phone_ready').all())
   assert(!rows.includes(device) && !rows.includes(before[0].token) && !rows.includes('https://'))
@@ -226,6 +229,9 @@ test('服务重启恢复未过期成片，保留原期限、校验片库并重�
   const second = await start()
   assert.equal(phoneRetentionHours(second.db), 1)
   const after = await second.client.list()
+  const restored = second.local.savedPaths(film)
+  assert.equal(restored.size, 3)
+  assert.notEqual(restored.get(paths[0]), firstPath)
   assert.equal(after.length, 3)
   assert.equal(after[0].minutesLeft, 22 * 60)
   assert.notEqual(after[0].token, before[0].token)
@@ -233,6 +239,7 @@ test('服务重启恢复未过期成片，保留原期限、校验片库并重�
   assert.equal(await (await fetch(second.url + '/' + after[0].token + '/file')).text(), 'mock-ready')
   assert.deepEqual(await createPhoneClient(second.url, 'b'.repeat(32)).list(), [])
   await second.client.cancel(after[0].token)
+  assert.equal(second.local.savedPaths(film).size, 2)
   second.stop()
   const third = await start()
   assert.equal((await third.client.list()).length, 2)

@@ -1,4 +1,5 @@
 import type { PlaybackEvent } from './shared/playback'
+import { isPhonePlayback } from './shared/phone'
 import { ref } from 'vue'
 import { rank, type QualityInput, type Preference, type ProbeResult } from './quality'
 export const supportsHevc = !!window.MediaSource?.isTypeSupported('video/mp4; codecs="hvc1.1.6.L120.B0"')
@@ -22,6 +23,7 @@ export function bufferLeft(v: HTMLVideoElement) {
   return 0
 }
 export function playbackReport(video: HTMLVideoElement, path: string, started = performance.now()) {
+  const temporary = isPhonePlayback(path)
   const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (v) =>
     v.toString(16).padStart(2, '0'),
   ).join('')
@@ -72,10 +74,28 @@ export function playbackReport(video: HTMLVideoElement, path: string, started = 
     opt,
   )
   const timer = window.setInterval(() => {
-    if (played && !video.paused && video.readyState >= 3) send('tick')
+    if (played && (temporary || (!video.paused && video.readyState >= 3)))
+      send(video.paused ? 'pause' : 'tick')
   }, 10000)
-  window.addEventListener('pagehide', () => send('stop'), opt)
+  if (temporary)
+    video.addEventListener(
+      'ended',
+      () => {
+        send('stop')
+        played = false
+      },
+      opt,
+    )
+  window.addEventListener(
+    'pagehide',
+    () => {
+      send('stop')
+      if (temporary) played = false
+    },
+    opt,
+  )
   return {
+    id,
     fail(switched = false) {
       send(played ? 'interruption' : 'failure')
       if (switched) send('switch')
@@ -84,7 +104,7 @@ export function playbackReport(video: HTMLVideoElement, path: string, started = 
       clearInterval(timer)
       clearTimeout(stall)
       controller.abort()
-      if (played) send('stop')
+      if (played || temporary) send('stop')
       ended = true
     },
   }

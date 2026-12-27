@@ -20,6 +20,13 @@ export type PhoneEntry = PhoneDownload & {
   retentionHours?: number
 }
 
+export function isPhonePlayback(path: unknown) {
+  return typeof path === 'string' && /^\/media\/v\d+-\d+-\d+\.p[a-f0-9]{24}\.mp4$/.test(path)
+}
+export function localPriority(path?: string) {
+  return !path ? 0 : isPhonePlayback(path) ? 1 : 2
+}
+
 export const phoneLimit = 16
 export const defaultPhoneHours = 48
 export const maxPhoneHours = 720

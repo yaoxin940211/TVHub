@@ -5,6 +5,7 @@ import { installEmby } from '../src/emby.ts'
 import { installIptv, liveUrls } from '../src/iptv.ts'
 import { installMedia } from '../src/media.ts'
 import { installDownloads } from '../src/downloads.ts'
+import { installPhoneDownloads } from '../src/phone-downloads.ts'
 import { downloadOptions } from '../src/download-catalog.ts'
 import { resolveVod, installVod } from '../src/vod-api.ts'
 import { installPlayback } from '../src/playback-api.ts'
@@ -40,14 +41,23 @@ test('局域网订阅和跨客户端播放', async (t) => {
     res.locals.local = app.locals.allowQueue === true
     next()
   })
-  installPlayback(app, cache)
   installAuth(app)
   const serverId = installViewers(app)
   const downloads = installDownloads(app, db, join(tmp, 'downloads'), async (_url, _work, file) => {
     writeFileSync(file, 'saved-video')
     return 11
   })
-  installVod(app, cache, downloads.savedPaths)
+  let now = Date.now()
+  const phones = installPhoneDownloads(app, db, downloads.completedFile, {
+    now: () => now,
+    prepare: async (_url, _work, file) => {
+      writeFileSync(file, 'phone-video')
+      return 11
+    },
+  })
+  const local = phones.playback(downloads)
+  installPlayback(app, cache, local.report)
+  installVod(app, cache, local.savedPaths)
   installIptv(app)
   const upstream: string[] = []
   const ts = Buffer.alloc(188, 0)
@@ -68,13 +78,15 @@ test('局域网订阅和跨客户端播放', async (t) => {
         return Object.defineProperty(new Response(body), 'url', { value: url })
       },
       undefined,
-      downloads.playbackFile,
+      local.playbackFile,
     ),
-    downloads.savedPaths,
+    local.savedPaths,
+    local.report,
   )
   const server = await listenOnLoopback(app)
   t.after(async () => {
     server.close()
+    phones()
     downloads.close()
     db.close()
     process.chdir(cwd)
@@ -343,6 +355,78 @@ test('局域网订阅和跨客户端播放', async (t) => {
     assert.equal((await get(prefix + '/Resume')).TotalRecordCount, 0)
     assert.equal((await get(prefix + '/' + id)).UserData.Played, true)
   })
+  await t.test('手机成片可在网页和 Emby 直接播放，暂停跨过到期时间，最后一台退出才回收', async () => {
+    const headers = { 'X-Emby-Token': a.AccessToken }
+    const get = async (path: string) => (await fetch(base + path, { headers })).json()
+    const shows = await get(prefix + '?IncludeItemTypes=Series')
+    const id = (await get('/Shows/' + shows.Items[0].Id + '/Episodes')).Items[1].Id
+    const film = id.slice(0, 24)
+    const path = [...downloadOptions(db, film).values()].find((v) => v.source === 6)!.path
+    const job = await (await call('/api/phone-downloads', { film, path })).json()
+    const ticket = '/api/phone-downloads/' + job.token
+    assert.equal((await get(ticket)).state, 'ready')
+    const detail = await get('/api/vod/' + film)
+    const local = detail.routes[1].episodes[0].local
+    assert.match(local, /^\/media\/v\d+-\d+-\d+\.p[a-f0-9]{24}\.mp4$/)
+    const info = await get('/Items/' + id + '/PlaybackInfo')
+    const source = info.MediaSources[0]
+    assert.equal(source.DirectStreamUrl, local)
+    assert.equal(source.Container, 'mp4')
+    assert.match(await (await fetch(base + '/Videos/' + id + '/master.m3u8', { headers })).text(), /EXTM3U/)
+    for (const secret of [job.token, tmp, 'example.org', '/api/phone-downloads'])
+      assert.ok(!JSON.stringify([detail, info]).includes(secret))
+    db.exec('UPDATE sources SET enabled=0 WHERE id=6')
+    assert.equal((await call(local)).status, 404)
+    db.exec('UPDATE sources SET enabled=1 WHERE id=6')
+    upstream.length = 0
+    now += 48 * 3600000 - 30000
+    const event = (kind: string) => call('/api/playback/event', { path: local, id: '0123456789abcdef', kind })
+    const emby = (suffix: string) =>
+      call(
+        '/Sessions/Playing' + suffix,
+        { ItemId: id, MediaSourceId: source.Id, PlaySessionId: info.PlaySessionId, PositionTicks: 0 },
+        a.AccessToken,
+      )
+    assert.equal(await (await call(local + '?play=0123456789abcdef')).text(), 'phone-video')
+    assert.ok((await event('playing')).ok)
+    assert.equal((await emby('')).status, 204)
+    assert.equal((await call(ticket + '/cancel', {})).status, 409)
+    now += 60000
+    assert.equal((await call(ticket)).status, 404)
+    assert.ok((await event('pause')).ok)
+    assert.equal((await emby('/Progress')).status, 204)
+    assert.ok((await event('stop')).ok)
+    now += 9 * 60000
+    assert.equal(
+      (await call('/Sessions/Playing/Ping', { PlaySessionId: info.PlaySessionId }, a.AccessToken)).status,
+      204,
+    )
+    now += 9 * 60000
+    const seek = await fetch(base + '/Videos/' + id + '/stream?PlaySessionId=' + info.PlaySessionId, {
+      headers: { ...headers, Range: 'bytes=0-4' },
+    })
+    assert.equal(seek.status, 206)
+    assert.equal(await seek.text(), 'phone')
+    assert.deepEqual(upstream, [])
+    assert.equal((await emby('/Stopped')).status, 204)
+    assert.equal((await call(local)).status, 404)
+    assert.equal((await get('/api/vod/' + film)).routes[1].episodes[0].local, undefined)
+  })
+  await t.test('仅用播放器读取 MP4，分段请求间保留临时成片，失联十分钟后回收', async () => {
+    const film = String(db.prepare("SELECT film FROM vod WHERE name='测试剧'").get()!.film)
+    const path = [...downloadOptions(db, film).values()][0].path
+    const job = await (await call('/api/phone-downloads', { film, path })).json()
+    const local = (await (await call('/api/vod/' + film)).json()).routes[0].episodes[0].local
+    assert.equal((await fetch(base + local, { method: 'HEAD' })).headers.get('content-length'), '11')
+    assert.equal((await fetch(base + local, { headers: { Range: 'bytes=11-' } })).status, 416)
+    now += 48 * 3600000 - 30000
+    assert.equal(await (await fetch(base + local, { headers: { Range: 'bytes=0-4' } })).text(), 'phone')
+    now += 9 * 60000
+    assert.equal((await call('/api/phone-downloads/' + job.token)).status, 404)
+    assert.equal(await (await fetch(base + local, { headers: { Range: 'bytes=6-' } })).text(), 'video')
+    now += 11 * 60000
+    assert.equal((await call(local)).status, 404)
+  })
   await t.test('局域网和 Emby 优先读取备用线路已下载的同集成片，支持并发拖动，停用后收回', async () => {
     const headers = { 'X-Emby-Token': a.AccessToken }
     const get = async (path: string) => (await fetch(base + path, { headers })).json()
@@ -351,6 +435,9 @@ test('局域网订阅和跨客户端播放', async (t) => {
     const id = (await get(episodes)).Items[1].Id
     const film = id.slice(0, 24)
     const path = [...downloadOptions(db, film).values()].find((v) => v.source === 6)!.path
+    const temp = await (await call('/api/phone-downloads', { film, path })).json()
+    const fallback = (await get('/api/vod/' + film)).routes[1].episodes[0].local
+    assert.ok(fallback.includes('.p'))
     app.locals.allowQueue = true
     const added = await (await call('/api/downloads', { action: 'add', film, paths: [path] })).json()
     const job = added.jobs[0]
@@ -390,6 +477,8 @@ test('局域网订阅和跨客户端播放', async (t) => {
     db.exec('UPDATE sources SET enabled=1 WHERE id=6')
     await rm(join(tmp, 'downloads', job.file))
     assert.equal((await call(local)).status, 404)
+    assert.equal((await get('/api/vod/' + film)).routes[1].episodes[0].local, fallback)
+    assert.equal((await call('/api/phone-downloads/' + temp.token + '/cancel', {})).status, 204)
     assert.equal((await get('/api/vod/' + film)).routes[1].episodes[0].local, undefined)
     assert.match(await (await call(path)).text(), /EXTM3U/)
   })

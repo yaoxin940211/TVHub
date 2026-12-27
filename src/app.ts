@@ -96,9 +96,11 @@ export function createService(port: number, localOnly: boolean, development = fa
   const serverId = installViewers(app)
   const videoCache = new VideoCache()
   const downloads = installDownloads(app, db, undefined, undefined, videoCache)
-  server.once('close', installPhoneDownloads(app, db, downloads.completedFile, { cache: videoCache }))
-  installVod(app, videoCache, downloads.savedPaths)
-  installPlayback(app, videoCache)
+  const phones = installPhoneDownloads(app, db, downloads.completedFile, { cache: videoCache })
+  server.once('close', phones)
+  const local = phones.playback(downloads)
+  installVod(app, videoCache, local.savedPaths)
+  installPlayback(app, videoCache, local.report)
   installMonitor(app, videoCache, downloads)
   const updates = createUpdateChecker()
   const upgrading = installUpgrade(app, updates.status, () => {
@@ -238,9 +240,9 @@ export function createService(port: number, localOnly: boolean, development = fa
     liveUrls,
     undefined,
     videoCache,
-    downloads.playbackFile,
+    local.playbackFile,
   )
-  installEmby(app, serverId, serveMedia, downloads.savedPaths)
+  installEmby(app, serverId, serveMedia, local.savedPaths, local.report)
   if (!development) {
     installAssets(app)
     app.get(['/admin', '/vod'], (_req, res) => res.sendFile('index.html', { root: 'dist' }))

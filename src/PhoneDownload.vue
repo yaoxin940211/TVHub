@@ -273,7 +273,9 @@ onBeforeUnmount(() => {
             逐集点“保存 MP4”，等浏览器下载完成后再移除任务或离开家庭
             Wi-Fi。若打开播放器，请从分享菜单选择“存储到文件”。
           </p>
-          <p v-if="retention" class="hint">每集准备好后保留 {{ retention }} 小时，到期后自动清理。</p>
+          <p v-if="retention" class="hint">
+            每集准备好后保留 {{ retention }} 小时。到期时如有设备正在播放或保存，会等结束后再清理。
+          </p>
         </template>
       </div>
     </dialog>

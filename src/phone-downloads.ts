@@ -1,4 +1,7 @@
-import express, { type Express, type Request } from 'express'
+import express, { type Express, type Request, type Response } from 'express'
+import { PhonePlayback, type PlaybackReport } from './phone-playback.ts'
+import type { installDownloads } from './downloads.ts'
+import { compatible } from './quality.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, statfsSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -9,7 +12,7 @@ import { downloadOptions, type MediaItem } from './download-catalog.ts'
 import { reservedSpace, safeName } from './download-files.ts'
 import { downloadMedia, type FetchMedia } from './download-media.ts'
 import { remotePool } from './network.ts'
-import { phoneLimit, type PhoneDownload, type PhoneEntry } from './shared/phone.ts'
+import { isPhonePlayback, phoneLimit, type PhoneDownload, type PhoneEntry } from './shared/phone.ts'
 import {
   folderPattern,
   marker,
@@ -17,10 +20,12 @@ import {
   storeReady,
   forgetReady,
   restoreReady,
+  validPhoneFile,
 } from './phone-retention.ts'
 import type { VideoCache } from './video-cache.ts'
 
 type Preparation = {
+  playback: PhonePlayback
   key: string
   dir: string
   output: string
@@ -117,6 +122,7 @@ export function installPhoneDownloads(
   }
   function preparation(key: string, dir: string, bytes?: number): Preparation {
     return {
+      playback: new PhonePlayback(now),
       key,
       dir,
       output: join(dir, 'video.mp4'),
@@ -236,11 +242,15 @@ export function installPhoneDownloads(
   function queued(ticket: Ticket) {
     return (ticket.mode === 'merge' || ticket.mode === 'mp4') && !ticket.task && !ticket.error
   }
+  function expired(ticket: Ticket) {
+    return !ticket.readers && ticket.expires <= now() && !preparing(ticket) && !queued(ticket)
+  }
+  function playing(ticket: Ticket) {
+    return ticket.task?.playback.busy()
+  }
   // Map 保持加入顺序。等待中的任务不创建目录，也不占用准备名额。
   function sweep() {
-    for (const [token, ticket] of tickets)
-      if (!ticket.readers && ticket.expires <= now() && !preparing(ticket) && !queued(ticket))
-        release(token, ticket)
+    for (const [token, ticket] of tickets) if (expired(ticket) && !playing(ticket)) release(token, ticket)
     waitingForSpace = false
     for (const ticket of tickets.values()) {
       if (!queued(ticket)) continue
@@ -272,7 +282,7 @@ export function installPhoneDownloads(
   const lookup = (req: Request, file = false) => {
     sweep()
     const ticket = tickets.get(String(req.params.token))
-    if (!ticket || ticket.owner !== req.socket.remoteAddress) return
+    if (!ticket || expired(ticket) || ticket.owner !== req.socket.remoteAddress) return
     if (!file && ticket.device && ticket.device !== browser(req)) return
     return ticket
   }
@@ -332,7 +342,7 @@ export function installPhoneDownloads(
     const own: PhoneEntry[] = []
     const hours = phoneRetentionHours(db)
     for (const [token, ticket] of tickets) {
-      if (ticket.owner !== req.socket.remoteAddress || device !== ticket.device) continue
+      if (expired(ticket) || ticket.owner !== req.socket.remoteAddress || device !== ticket.device) continue
       own.push(entry(token, ticket, hours))
     }
     res.json(own)
@@ -355,7 +365,7 @@ export function installPhoneDownloads(
       return res.status(400).json({ error: '请选择片库中的视频和分集' })
     sweep()
     const owner = req.socket.remoteAddress!
-    const own = [...tickets].filter(([, ticket]) => ticket.owner === owner)
+    const own = [...tickets].filter(([, ticket]) => ticket.owner === owner && !expired(ticket))
     const options = downloadOptions(db, film)
     const hours = phoneRetentionHours(db)
     const selected = new Map<string, Ticket>()
@@ -372,6 +382,7 @@ export function installPhoneDownloads(
           continue
         }
         if (ticket.readers) return res.status(409).json({ error: '文件正在传输，请稍后再试' })
+        if (playing(ticket)) return res.status(409).json({ error: '视频正在播放，请稍后再试' })
         replaced.set(token, ticket)
       }
       // 下载中心先在电脑备好整集。旧版无浏览器标识的 MP4 请求仍按需转发。
@@ -416,6 +427,7 @@ export function installPhoneDownloads(
     const ticket = lookup(req)
     if (!ticket) return res.sendStatus(404)
     if (ticket.readers) return res.status(409).json({ error: '文件正在传输，请在下载完成后移除' })
+    if (playing(ticket)) return res.status(409).json({ error: '视频正在播放，请稍后移除' })
     release(req.params.token, ticket)
     sweep()
     res.status(204).end()
@@ -429,6 +441,7 @@ export function installPhoneDownloads(
     const { item, name, task } = ticket
     if (downloadOptions(db, item.film).get(item.path)?.fingerprint !== item.fingerprint)
       return res.sendStatus(410)
+    if (task && !validPhoneFile(root, task.dir, task.progress.bytes)) return res.sendStatus(410)
     const file = task?.output ?? saved(item)
     if (!file && ticket.mode === 'saved') return res.status(410).send('原文件已移动，请重新准备')
     ticket.readers++
@@ -454,9 +467,52 @@ export function installPhoneDownloads(
     res.status(status).json({ error: status === 500 ? '暂时无法准备视频' : '请检查下载请求' })
   }
   api.use(errors)
-  return () => {
+  function playback(permanent: Pick<ReturnType<typeof installDownloads>, 'savedPaths' | 'playbackFile'>) {
+    function* ready(film?: string, path?: string) {
+      let options: Map<string, MediaItem> | undefined
+      for (const ticket of tickets.values()) {
+        const { item, task } = ticket
+        if (!task || task.progress.state !== 'ready' || (film && item.film !== film)) continue
+        const local = task.playback.path(item.path)
+        if ((path && path !== local) || (expired(ticket) && !playing(ticket))) continue
+        options ??= downloadOptions(db, item.film, path?.split('/').pop()?.split('.')[0])
+        const current = options.get(item.path)
+        if (
+          current?.fingerprint !== item.fingerprint ||
+          current.episode !== item.episode ||
+          !compatible(item.version, current.version) ||
+          !validPhoneFile(root, task.dir, task.progress.bytes)
+        )
+          continue
+        yield { item, task, local }
+      }
+    }
+    function savedPaths(film: string) {
+      const paths = permanent.savedPaths(film)
+      for (const { item, local } of ready(film)) {
+        if (!paths.has(item.path)) paths.set(item.path, local)
+      }
+      return paths
+    }
+    function playbackFile(key: string, req: Request, res: Response) {
+      const path = '/media/' + key
+      if (!isPhonePlayback(path)) return permanent.playbackFile(key)
+      for (const { task } of ready(undefined, path)) {
+        task.playback.open(req, res)
+        return task.output
+      }
+    }
+    const report: PlaybackReport = (req, path, session, stop) => {
+      const match = path && !stop ? ready(undefined, path).next().value?.task : undefined
+      for (const task of tasks.values()) task.playback.report(req, session, stop, task === match)
+      if (stop && !closed) sweep()
+    }
+    return { savedPaths, playbackFile, report }
+  }
+  function close() {
     closed = true
     clearInterval(timer)
     for (const [token, ticket] of tickets) if (!ticket.record) release(token, ticket)
   }
+  return Object.assign(close, { playback })
 }
