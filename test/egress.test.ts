@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import express from 'express'
-import { Response, fetch as remote } from 'undici'
+import { Agent, Response, fetch as remote } from 'undici'
 import { DatabaseSync } from 'node:sqlite'
 import { listenOnLoopback } from './helpers/listen.ts'
 import { openEgress, withMedia } from '../src/egress.ts'
@@ -19,6 +19,9 @@ test('不同影片引用同一 HLS 分片时按发起影片计量，复用连接
   const path = join(dir, 'egress.db')
   const app = express()
   const db = openEgress(app, path)
+  // 与 network.ts 一样使用项目的连接池。Node 22 的全局连接池不发布响应体分块事件。
+  const dispatcher = new Agent()
+  t.after(() => dispatcher.close())
   const body = '#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nshared.ts?secret=test\n#EXT-X-ENDLIST'
   const upstream = await listenOnLoopback((req, res) => res.end(req.url?.includes('shared') ? 'hello' : body))
   const addr = upstream.address()
@@ -33,7 +36,7 @@ test('不同影片引用同一 HLS 分片时按发起影片计量，复用连接
     }),
     undefined,
     singleExit((url, signal) =>
-      remote('http://127.0.0.1:' + addr.port + new URL(url).pathname, { signal }).then((r) =>
+      remote('http://127.0.0.1:' + addr.port + new URL(url).pathname, { signal, dispatcher }).then((r) =>
         Object.defineProperty(r, 'url', { value: url }),
       ),
     ),
@@ -108,7 +111,9 @@ test('合并请求只计一次回源，传输过程中可查实时流量，单�
   const server = source.address(),
     address = api.address()
   assert(server && typeof server !== 'string' && address && typeof address !== 'string')
-  const get = shareMedia(singleExit((url, signal) => remote(url, { signal })))
+  const dispatcher = new Agent()
+  t.after(() => dispatcher.close())
+  const get = shareMedia(singleExit((url, signal) => remote(url, { signal, dispatcher })))
   const load = async (): Promise<ExitPage> =>
     (await fetch('http://127.0.0.1:' + address.port + '/api/admin/egress')).json()
   const read = () =>
