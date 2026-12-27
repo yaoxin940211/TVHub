@@ -137,7 +137,7 @@ function testUrl(id: number) {
   } else {
     const row = db
       .prepare(
-        "SELECT s.url FROM streams s JOIN entries e ON s.id=e.stream WHERE e.source=? ORDER BY s.error='' DESC,s.checked DESC LIMIT 1",
+        "SELECT s.url FROM live_streams s JOIN entries e ON s.id=e.stream WHERE e.source=? ORDER BY s.error='' DESC,s.checked DESC LIMIT 1",
       )
       .get(id)
     if (row) return { url: String(row.url), live: true }

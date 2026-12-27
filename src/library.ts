@@ -6,13 +6,25 @@ import { needsHistory, type SyncProgress } from './vod.ts'
 import { maintenance, type Maintenance } from './catalog.ts'
 import { applyMaintenance } from './maintenance.ts'
 import { probe, checkProgress } from './media.ts'
-import { openRemote, readBytes, reason } from './network.ts'
+import { blockedHosts, openRemote, readBytes, reason } from './network.ts'
 
 // One process owns one library and its scheduler. Tests can also use openDatabase directly.
 export let db: ReturnType<typeof openDatabase>
 export function openLibrary(file = 'data/tvhub.db', options?: Parameters<typeof openDatabase>[1]) {
   if (db?.isOpen) throw Error('片库已打开')
   db = openDatabase(file, options)
+  // 按规范化 URL 的前缀走索引，避免每次选线都重新解析整库。端口或路径分隔符保证只匹配完整 IP。
+  db.exec(`CREATE TEMP TABLE blocked_prefixes(prefix TEXT PRIMARY KEY);
+    CREATE TEMP VIEW live_streams AS SELECT * FROM streams WHERE id NOT IN (
+      SELECT s.id FROM blocked_prefixes b JOIN streams s
+      ON s.url >= b.prefix AND s.url < b.prefix || char(0x10ffff)
+    )`)
+  const add = db.prepare('INSERT INTO blocked_prefixes VALUES(?)')
+  for (const host of blockedHosts)
+    for (const scheme of ['http://', 'https://']) {
+      add.run(scheme + host + ':')
+      add.run(scheme + host + '/')
+    }
   return db
 }
 export function addSource(title: string, kind: string, address: string, category = '其他') {
@@ -108,7 +120,7 @@ export function syncAll(force = false, kind?: 'vod' | 'live', keyword = '') {
   }
 }
 const active =
-  ' FROM streams s JOIN entries e ON e.stream=s.id JOIN sources o ON o.id=e.source WHERE o.enabled=1 '
+  ' FROM live_streams s JOIN entries e ON e.stream=s.id JOIN sources o ON o.id=e.source WHERE o.enabled=1 '
 export const resolveStream = (id: number) =>
   db.prepare('SELECT s.url' + active + ' AND s.id=?').get(id)?.url as string | undefined
 const queued = new Set<number>(),

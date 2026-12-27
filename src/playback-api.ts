@@ -14,7 +14,7 @@ export function mediaInfo(path: unknown) {
   if (live) {
     const row = db
       .prepare(
-        `SELECT s.url,e.name,o.title FROM streams s JOIN entries e ON e.stream=s.id JOIN sources o ON e.source=o.id WHERE o.enabled=1 AND s.id=?`,
+        `SELECT s.url,e.name,o.title FROM live_streams s JOIN entries e ON e.stream=s.id JOIN sources o ON e.source=o.id WHERE o.enabled=1 AND s.id=?`,
       )
       .get(Number(live[1]))
     if (row)
