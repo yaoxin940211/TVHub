@@ -12,7 +12,8 @@ import { checkUrl, openMedia, readBytes, reason, remotePool } from './network.ts
 import { createTsReader } from './ts-reader.ts'
 import type { VideoCache } from './video-cache.ts'
 
-const inspectGet = meter(remotePool(3), 'check')
+const inspectAuto = meter(remotePool(3), 'check')
+const inspectDirect = meter(remotePool(3, 'direct-check'), 'check')
 const playlistLimit = 1024 * 1024
 function validate(text: string) {
   if (!text.trimStart().startsWith('#EXTM3U') || !/^#EXT-X-(STREAM-INF|TARGETDURATION)/m.test(text))
@@ -113,11 +114,13 @@ export function advanced(before: ReturnType<typeof windowState>, after: ReturnTy
   )
 }
 export async function checkProgress(result: Awaited<ReturnType<typeof probe>>) {
-  const r = await inspectGet(result.playlist, AbortSignal.timeout(10000))
+  const r = await result.inspectGet(result.playlist, AbortSignal.timeout(10000))
   const next = windowState((await readBytes(r, playlistLimit)).toString())
   if (!advanced(result.window, next)) throw Error('直播清单停止更新')
 }
-export async function probe(url: string) {
+export async function probe(url: string, directOnly = false) {
+  // 子清单、分片和稍后的进度复检可能跨域，始终沿用入口频道的检测策略。
+  const inspectGet = directOnly ? inspectDirect : inspectAuto
   const start = Date.now(),
     signal = AbortSignal.timeout(12500)
   for (let depth = 0; depth < 4; depth++) {
@@ -138,7 +141,7 @@ export async function probe(url: string) {
       readBytes(await inspectGet(checkUrl(path, res.url), signal), 512 * 1024, true)
     const parts = await Promise.all([...(init ? [init] : []), segments.at(-2) || segments[0]].map(fetchPart))
     const elapsed = Date.now() - start
-    return { ...(await inspect(Buffer.concat(parts))), elapsed, window, playlist: res.url }
+    return { ...(await inspect(Buffer.concat(parts))), elapsed, window, playlist: res.url, inspectGet }
   }
   throw Error('嵌套清单过多')
 }

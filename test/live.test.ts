@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseList, parseGuide, normalize } from '../src/parse.ts'
+import { domesticChannel } from '../src/health.ts'
 import { listenOnLoopback } from './helpers/listen.ts'
 import express from 'express'
 import { Response } from 'undici'
@@ -26,6 +27,22 @@ test('M3U 合并同 URL，归一频道，识别相对地址', () => {
   assert.equal(normalize('CCTV5+'), 'CCTV-5+')
   assert.equal(normalize('央视综合'), 'CCTV-1')
 })
+test('国内检测按频道、分组、订阅或入口域名识别，保留境外和未知线路的备用出口', () => {
+  const match = (name: string, category = '其他', line = '综合直播', host = 'media.test') =>
+    domesticChannel({ name, category, line, url: 'https://' + host + '/video.cn?from=国内' })
+  for (const name of ['CCTV-13', '浙江卫视', '泰州新闻综合', '江苏影视', '公共新闻频道', '南京十八频道'])
+    assert.ok(match(name), name)
+  assert.ok(match('综合', '地方'))
+  assert.ok(match('体育', '其他', 'Guovin · 国内 IPv4'))
+  assert.ok(match('Live', '其他', '直播', 'live.example.cn'))
+  assert.ok(!match('Science', '国际'))
+  assert.ok(!match('凤凰卫视', '卫视'))
+  assert.ok(!match('翡翠台', '地方'))
+  assert.ok(!match('香港新闻频道', '地方'))
+  assert.ok(!match('News', '其他', '直播', 'live.cn.example.org'))
+  assert.ok(!match('中文电影'))
+})
+
 test('TXT 导入，仅解析 HTTP(S)，拒绝空列表及单路播放清单', () => {
   const rows = parseList('电视,#genre#\n浙江卫视,https://example.org/1.m3u8\ntest,udp://example.org:5000')
   assert.equal(rows.length, 1)

@@ -162,11 +162,14 @@ function checked(get: RemoteGet): RemoteGet {
 }
 
 const retryMedia = createMediaRetry()
-export function remotePool(connections: number, mode?: 'vod') {
+export function remotePool(connections: number, mode?: 'vod' | 'direct-check') {
   const connect = (ports?: PortRange) => route(connections, ports, mode === 'vod' ? 12000 : undefined)
   if (!mediaPorts) return checked(singleExit(connect(outboundPorts)))
-  const wrap = mode === 'vod' ? directFirst : retryMedia
-  return checked(wrap(connect(mediaPorts.primary), connect(mediaPorts.fallback)))
+  const primary = connect(mediaPorts.primary)
+  const fallback = connect(mediaPorts.fallback)
+  return checked(
+    mode === 'vod' ? directFirst(primary, fallback) : retryMedia(primary, fallback, mode === 'direct-check'),
+  )
 }
 // 订阅、采集和海报不随播放切换出口。
 const general = route(6, outboundPorts)

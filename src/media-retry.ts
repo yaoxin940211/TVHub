@@ -116,11 +116,11 @@ export function createMediaRetry(firstTimeout = 3500, now = Date.now) {
     if (preferred.size >= 512) preferred.delete(preferred.keys().next().value!)
     preferred.set(origin, { until: now() + 300000, reason })
   }
-  return function wrap(primary: RemoteGet, fallback: RemoteGet): RemoteGet {
+  return function wrap(primary: RemoteGet, fallback: RemoteGet, directOnly = false): RemoteGet {
     return async (url, signal, range) => {
       signal.throwIfAborted()
       const origin = new URL(url).origin
-      const memo = preferred.get(origin)
+      const memo = directOnly ? undefined : preferred.get(origin)
       const useFallback = !!memo && memo.until > now()
       const first: Exit = useFallback ? 'fallback' : 'primary'
       const second: Exit = useFallback ? 'primary' : 'fallback'
@@ -144,13 +144,15 @@ export function createMediaRetry(firstTimeout = 3500, now = Date.now) {
       try {
         const r = await send(
           first,
-          useFallback ? '沿用备用 · ' + memo.reason : '首选出口',
+          directOnly ? '国内线路检测 · 仅直连' : useFallback ? '沿用备用 · ' + memo.reason : '首选出口',
           AbortSignal.any([signal, timeout.signal]),
         )
         if (!blocked(r)) return r
         await r.body?.cancel()
+        if (directOnly) throw Error('视频地址返回网页或 JSON')
       } catch (error) {
         signal.throwIfAborted()
+        if (directOnly) throw error
         if (!timeout.signal.aborted && !retryable(error)) throw error
         cause = timeout.signal.aborted ? '响应头超时' : failure(error)
       } finally {
