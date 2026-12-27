@@ -377,6 +377,62 @@ test('播放已下载影片时直读成片，不测速或请求原视频，拖�
   expect([...media][0]).toMatch(/^\/media\/v\d+-\d+-\d+\.[a-f0-9]{24}\.mp4$/)
 })
 
+test('点播清单与首片连续慢响应时不提前换源，首片只请求一次', async ({ page }) => {
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="远山与河流"]').getAttribute('href')
+  await page.route(/\/api\/vod\/[a-f0-9]+$/, async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    const main = data.routes[0]
+    data.routes.push({
+      ...main,
+      name: '模拟备用',
+      id: 'backup',
+      episodes: [{ ...main.episodes[0], path: '/media/backup.m3u8' }],
+    })
+    await route.fulfill({ response, json: data })
+  })
+  await page.route('**/api/playback/probe', (route) => route.fulfill({ json: { ok: true, ms: 100 } }))
+  // 分两段等待，总时长超过首播的无进展时限，确保收到清单会重置计时。
+  await page.route('**/media/*.m3u8', async (route) => {
+    if (route.request().url().endsWith('backup.m3u8')) return route.abort()
+    await new Promise((resolve) => setTimeout(resolve, 9000))
+    await route.continue()
+  })
+  let first = ''
+  let requests = 0
+  await page.route('**/media/*.ts', async (route) => {
+    const url = route.request().url()
+    first ||= url
+    if (url === first && ++requests === 1) await new Promise((resolve) => setTimeout(resolve, 16500))
+    await route.continue()
+  })
+  await page.goto(href!)
+  await expect
+    .poll(() => page.locator('.player video').evaluate((v) => (v as HTMLVideoElement).currentTime), {
+      timeout: 36000,
+    })
+    .toBeGreaterThan(0)
+  await expect(page.locator('.providers .chosen')).toContainText('模拟片库')
+  expect(requests).toBe(1)
+})
+
+test('点播遇到无法解码的视频立即切换至备用源', async ({ page }) => {
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="星海列车"]').getAttribute('href')
+  let failed = ''
+  await page.route(/\/media\/v\d+-\d+-\d+\.mp4$/, (route) => {
+    failed ||= route.request().url()
+    if (route.request().url() === failed) return route.fulfill({ contentType: 'video/mp4', body: 'invalid' })
+    return route.continue()
+  })
+  await page.goto(href!)
+  const video = page.locator('.player video')
+  await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(0)
+  expect(failed).toBeTruthy()
+  expect(await video.evaluate((v) => (v as HTMLVideoElement).currentSrc)).not.toBe(failed)
+})
+
 test('成片无法解码时网页播放器回退原线路', async ({ page }) => {
   let attempted = false
   await page.route(/\/media\/v\d+-\d+-\d+\.[a-f0-9]{24}\.mp4$/, (route) => {

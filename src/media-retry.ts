@@ -47,6 +47,66 @@ export function singleExit(get: RemoteGet): RemoteGet {
   }
 }
 
+// 点播每次都先直连。直连慢时让备用并行等响应头，不能因为备用失败而丢掉直连。
+export function directFirst(primary: RemoteGet, fallback: RemoteGet, delay = 5000): RemoteGet {
+  return async (url, signal, range) => {
+    signal.throwIfAborted()
+    const direct = new AbortController()
+    const backup = new AbortController()
+    const send = async (route: Exit, reason: string, control: AbortController, get: RemoteGet) => {
+      const request = AbortSignal.any([signal, control.signal])
+      const attempt = beginAttempt(route, reason)
+      const call = () => get(url, request, range)
+      try {
+        const response = await (attempt ? attempt.run(call) : call())
+        if (request.aborted || blocked(response)) {
+          await response.body?.cancel()
+          request.throwIfAborted()
+          attempt?.finish('返回网页或 JSON')
+          return { control, error: Error('视频地址返回网页或 JSON'), retry: '返回网页或 JSON' }
+        }
+        attempt?.finish()
+        return { control, response }
+      } catch (error) {
+        attempt?.finish(request.aborted ? '已取消' : failure(error))
+        return { control, error, retry: retryable(error) ? failure(error) : '' }
+      }
+    }
+    const first = send('primary', '首选出口', direct, primary)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const slow = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), delay)
+    })
+    const early = await Promise.race([first, slow])
+    clearTimeout(timer)
+    signal.throwIfAborted()
+    if (early?.response) return early.response
+    if (early && !early.retry) throw early.error
+
+    const second = send(
+      'fallback',
+      early ? '切换至备用 · ' + early.retry : '并行备用 · 直连响应慢',
+      backup,
+      fallback,
+    )
+    let result = early ? await second : await Promise.race([first, second])
+    if (!early && !result.response) {
+      signal.throwIfAborted()
+      if (result.control === direct && !result.retry) {
+        backup.abort()
+        throw result.error
+      }
+      result = await (result.control === direct ? second : first)
+    }
+    signal.throwIfAborted()
+    if (!result.response) throw result.error
+    // 只取消未采用的出口。返回的响应体仍跟随原客户端的取消信号。
+    if (result.control === direct) backup.abort()
+    else direct.abort()
+    return result.response
+  }
+}
+
 // 连接池各自限流，只共享短期的出口选择，不存储带签名的链接或响应。
 export function createMediaRetry(firstTimeout = 3500, now = Date.now) {
   const preferred = new Map<string, { until: number; reason: string }>()

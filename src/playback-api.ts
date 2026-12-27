@@ -38,15 +38,16 @@ export function installPlayback(app: Express, cache: VideoCache, report?: Playba
     const deep = req.body.deep === true
     const controller = new AbortController()
     res.on('close', () => controller.abort())
+    const timeout = deep ? (info.id ? 8500 : 30000) : 4500
     probes++
     try {
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(deep ? 8500 : 4500)])
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)])
       const result = await withMedia({ kind: '测速', name: info.name, line: info.line }, () =>
         measure(info.url, signal, { live: !!info.id, cache, deep, force: deep }),
       )
       res.json(result)
     } catch (e) {
-      if (!controller.signal.aborted) res.json({ ok: false, error: reason(e), ms: deep ? 8500 : 4500 })
+      if (!controller.signal.aborted) res.json({ ok: false, error: reason(e), ms: timeout })
     } finally {
       probes--
     }

@@ -1,3 +1,4 @@
+import { vodWaitMs } from '../src/playback/vod-wait.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -354,4 +355,20 @@ test('批量点播导入限制总请求和同站并发，播放或卡顿时自�
     assert.equal(peak, max)
     assert.ok(hostPeak <= 2)
   }
+})
+
+test('点播慢清单和首片获得独立加载时间，持续进展也有等待上限', () => {
+  assert.ok(vodWaitMs('start', 10000, 10000, 'possible') > 0)
+  assert.ok(vodWaitMs('start', 26000, 16000, 'possible') > 0)
+  assert.equal(vodWaitMs('start', 26000, 26000, 'possible'), 0)
+  assert.equal(vodWaitMs('start', 60000, 100, 'none'), 0)
+  assert.ok(vodWaitMs('seek', 13000, 13000, 'possible') > 0)
+})
+
+test('点播缓冲有进展时保留当前源，确认备用可用后才缩短等待', () => {
+  assert.ok(vodWaitMs('stall', 12000, 3000, 'ready') > 0)
+  assert.equal(vodWaitMs('stall', 12000, 12000, 'ready'), 0)
+  assert.ok(vodWaitMs('stall', 12000, 12000, 'possible') > 0)
+  assert.ok(vodWaitMs('stall', 18000, 18000, 'none') > 0)
+  assert.equal(vodWaitMs('stall', 60000, 100, 'ready'), 0)
 })
