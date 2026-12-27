@@ -6,6 +6,7 @@ import type { Route } from './vod.ts'
 import { knownDuration } from './media.ts'
 import { episodeVersion } from './download-catalog.ts'
 import { compatible, versionOf, type Version } from './quality.ts'
+import { localPriority } from './shared/phone.ts'
 
 export const ticks = 10000000
 export const groups = ['电影', '电视剧', '动漫', '综艺', '纪录片', '短剧'].map((name, i) => ({
@@ -74,7 +75,7 @@ export function tracks(film: string, savedPaths?: SavedPaths) {
     for (const lines of parts.values()) {
       const first = lines[0]
       const preferred = (line: Track) =>
-        Number(!!line.local && line.key === first.key && compatible(first.version, line.version))
+        line.key === first.key && compatible(first.version, line.version) ? localPriority(line.local) : 0
       lines.sort((a, b) => preferred(b) - preferred(a))
     }
   }

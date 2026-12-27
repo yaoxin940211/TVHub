@@ -33,6 +33,8 @@ import { parseList } from './parse.ts'
 import { installAuth } from './auth.ts'
 import { installVod, resolveVod } from './vod-api.ts'
 import { installPhoneDownloads } from './phone-downloads.ts'
+import { phoneRetentionHours } from './phone-retention.ts'
+import { maxPhoneHours, validPhoneHours } from './shared/phone.ts'
 import { installDownloads } from './downloads.ts'
 import { installIptv, liveUrls } from './iptv.ts'
 import { installViewers, viewers } from './viewers.ts'
@@ -94,9 +96,11 @@ export function createService(port: number, localOnly: boolean, development = fa
   const serverId = installViewers(app)
   const videoCache = new VideoCache()
   const downloads = installDownloads(app, db, undefined, undefined, videoCache)
-  server.once('close', installPhoneDownloads(app, db, downloads.completedFile, { cache: videoCache }))
-  installVod(app, videoCache, downloads.savedPaths)
-  installPlayback(app, videoCache)
+  const phones = installPhoneDownloads(app, db, downloads.completedFile, { cache: videoCache })
+  server.once('close', phones)
+  const local = phones.playback(downloads)
+  installVod(app, videoCache, local.savedPaths)
+  installPlayback(app, videoCache, local.report)
   installMonitor(app, videoCache, downloads)
   const updates = createUpdateChecker()
   const upgrading = installUpgrade(app, updates.status, () => {
@@ -113,10 +117,22 @@ export function createService(port: number, localOnly: boolean, development = fa
       res.status(400).json({ error: reason(e) })
     }
   })
+  app.post('/api/admin/phone-retention', (req, res) => {
+    const hours = req.body?.hours
+    if (!validPhoneHours(hours))
+      return res.status(400).json({ error: '保留时间须为 1 到 ' + maxPhoneHours + ' 之间的整数小时' })
+    try {
+      db.prepare('INSERT OR REPLACE INTO phone_settings(id,hours) VALUES(1,?)').run(hours)
+      res.json({ hours })
+    } catch {
+      res.status(500).json({ error: '未能保存手机下载保留时间' })
+    }
+  })
   app.get('/api/admin', async (_req, res) => {
     await videoCache.ready
     res.json({
       cache: videoCache.status(),
+      phoneRetentionHours: phoneRetentionHours(db),
       updates: updates.status,
       local: res.locals.local,
       sources: db
@@ -224,9 +240,9 @@ export function createService(port: number, localOnly: boolean, development = fa
     liveUrls,
     undefined,
     videoCache,
-    downloads.playbackFile,
+    local.playbackFile,
   )
-  installEmby(app, serverId, serveMedia, downloads.savedPaths)
+  installEmby(app, serverId, serveMedia, local.savedPaths, local.report)
   if (!development) {
     installAssets(app)
     app.get(['/admin', '/vod'], (_req, res) => res.sendFile('index.html', { root: 'dist' }))

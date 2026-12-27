@@ -11,6 +11,7 @@ import {
   Radio,
   ShieldCheck,
   HardDrive,
+  Smartphone,
   ArrowUpCircle,
   ExternalLink,
 } from '@lucide/vue'
@@ -19,6 +20,7 @@ import Clients from './Clients.vue'
 import { labelQuality } from './quality'
 import { useUpdates } from './use-updates'
 import type { AdminOverview, Source } from './shared/admin'
+import { defaultPhoneHours, maxPhoneHours, validPhoneHours } from './shared/phone'
 const Monitor = defineAsyncComponent(() => import('./Monitor.vue'))
 const clientSettings = ref({ users: [] as { id: string; name: string }[], lan: [] as string[], port: 3000 })
 const sources = ref<Source[]>([]),
@@ -72,6 +74,9 @@ const vodStats = ref<{ titles: number; multiple: number; indexed?: boolean }>({ 
 const cache = ref<{ limitGB: number; bytes: number; warning: string }>()
 const draft = ref<number | ''>('')
 const cacheNotice = ref('')
+const phoneHours = ref<number>()
+const phoneDraft = ref<number | ''>('')
+const phoneNotice = ref('')
 const saving = ref('')
 const {
   updates,
@@ -89,7 +94,7 @@ const {
 function selectView(name: string) {
   view.value = name
   window.history.replaceState(null, '', name === '运行状态' ? '/admin#runtime' : '/admin')
-  importResult.value = cacheNotice.value = error.value = ''
+  importResult.value = cacheNotice.value = phoneNotice.value = error.value = ''
 }
 const used = computed(() => {
   const bytes = cache.value?.bytes || 0
@@ -109,6 +114,20 @@ async function changeCache(clear = false) {
   try {
     cache.value = await api('cache', clear ? { action: 'clear' } : { limitGB: draft.value })
     cacheNotice.value = clear ? '已清理点播缓存' : draft.value ? '已保存缓存上限' : '已关闭并清理点播缓存'
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    saving.value = ''
+  }
+}
+async function changePhoneHours() {
+  if (saving.value || !validPhoneHours(phoneDraft.value)) return
+  saving.value = 'phone'
+  error.value = phoneNotice.value = ''
+  try {
+    const result = await api('phone-retention', { hours: phoneDraft.value })
+    phoneHours.value = phoneDraft.value = result.hours
+    phoneNotice.value = '已保存，之后准备好的视频将保留 ' + result.hours + ' 小时'
   } catch (e: any) {
     error.value = e.message
   } finally {
@@ -160,6 +179,9 @@ async function load() {
     if (!saving.value) {
       if (!cache.value || draft.value === cache.value.limitGB) draft.value = data.cache.limitGB
       cache.value = data.cache
+      if (phoneHours.value === undefined || phoneDraft.value === phoneHours.value)
+        phoneDraft.value = data.phoneRetentionHours
+      phoneHours.value = data.phoneRetentionHours
     }
   } catch (e: any) {
     if (e.message !== '请先登录') error.value = e.message
@@ -378,6 +400,34 @@ onUnmounted(() => {
         </div>
         <p class="teal" role="status" v-if="cacheNotice">{{ cacheNotice }}</p>
         <p class="alert" v-if="cache.warning">{{ cache.warning }}</p>
+        <form v-if="phoneHours !== undefined" class="retention" @submit.prevent="changePhoneHours">
+          <h2><Smartphone :size="20" class="teal" />手机下载中心</h2>
+          <label for="phoneHours">视频保留时间（小时）</label>
+          <div class="actions">
+            <input
+              id="phoneHours"
+              type="number"
+              min="1"
+              :max="maxPhoneHours"
+              step="1"
+              required
+              v-model.number="phoneDraft"
+              :disabled="!!saving"
+              @input="phoneNotice = ''"
+            />
+            <button
+              class="primary"
+              :disabled="!!saving || phoneDraft === phoneHours || !validPhoneHours(phoneDraft)"
+            >
+              {{ saving === 'phone' ? '保存中…' : '保存时间' }}
+            </button>
+          </div>
+          <span class="sub"
+            >默认 {{ defaultPhoneHours }} 小时，可填 1 到
+            {{ maxPhoneHours }} 的整数。从每集准备完成时开始计时，已就绪的视频保留原到期时间。</span
+          >
+          <span class="teal" role="status" v-if="phoneNotice">{{ phoneNotice }}</span>
+        </form>
       </section>
       <Monitor v-else-if="view === '运行状态'" :api="api" />
       <Clients v-else-if="view === '客户端'" v-bind="clientSettings" @changed="load" />
@@ -642,6 +692,14 @@ onUnmounted(() => {
 }
 .cache input {
   width: 120px;
+}
+.cache .retention {
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+  margin-bottom: 0;
+}
+.retention h2 {
+  margin-bottom: 10px;
 }
 .cleanup {
   border-top: 1px solid var(--border);

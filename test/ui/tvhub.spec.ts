@@ -120,6 +120,8 @@ test('播放已下载影片时直读成片，不测速或请求原视频，拖�
   await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(0)
   await video.evaluate((v) => ((v as HTMLVideoElement).currentTime = 20))
   await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(1)
+  // WebKit 的原生媒体请求可能不经过 Playwright，直接核对实际解码的地址。
+  media.add(await video.evaluate((v) => new URL((v as HTMLVideoElement).currentSrc).pathname))
   expect([...media]).toHaveLength(1)
   expect([...media][0]).toMatch(/^\/media\/v\d+-\d+-\d+\.[a-f0-9]{24}\.mp4$/)
 })
@@ -161,6 +163,97 @@ test('管理员登录和退出只使用当前临时实例', async ({ page, previ
   await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible()
 })
 
+test('手机下载完成并关闭页面后，其他设备直读成片，暂停和拖动仍保持播放', async ({
+  page,
+  browser,
+  preview,
+}) => {
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="星海列车"]').getAttribute('href')
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  let cancel: () => Promise<number>
+  try {
+    await phone.goto(new URL(href!, preview.url).href)
+    const response = phone.waitForResponse(
+      (r) => r.url().endsWith('/api/phone-downloads') && r.request().method() === 'POST',
+    )
+    await phone.getByRole('button', { name: '下载到手机', exact: true }).tap()
+    const added = await response
+    const { token } = await added.json()
+    const headers = { 'X-TVHub': '1', 'X-TVHub-Phone': added.request().headers()['x-tvhub-phone'] }
+    cancel = async () =>
+      (await page.request.post('/api/phone-downloads/' + token + '/cancel', { headers })).status()
+    await expect(phone.getByRole('link', { name: '保存 MP4' })).toBeVisible({ timeout: 20000 })
+  } finally {
+    await phone.close()
+  }
+  const media = new Set<string>()
+  const events: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/media/') || path === '/api/playback/probe') media.add(path)
+    if (path === '/api/playback/event') events.push(request.postDataJSON().kind)
+  })
+  await page.goto(href!)
+  await expect(page.getByText('正在播放手机下载中心的成片')).toBeVisible()
+  await expect.poll(() => events).toContain('playing')
+  const video = page.locator('.player video')
+  await video.evaluate((v) => {
+    const player = v as HTMLVideoElement
+    player.pause()
+    player.currentTime = 20
+  })
+  await expect.poll(() => events).toContain('pause')
+  await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(1)
+  media.add(await video.evaluate((v) => new URL((v as HTMLVideoElement).currentSrc).pathname))
+  expect([...media]).toHaveLength(1)
+  expect([...media][0]).toMatch(/^\/media\/v\d+-\d+-\d+\.p[a-f0-9]{24}\.mp4$/)
+  expect(await cancel()).toBe(409)
+  await page.getByText('返回片库', { exact: true }).first().click()
+  await expect.poll(cancel).toBe(204)
+})
+
+test('只有管理员可修改手机下载保留时间，保存后刷新生效且不缩短已有任务', async ({ page, preview }) => {
+  const endpoint = '/api/admin/phone-retention'
+  const headers = { 'X-TVHub': '1' }
+  const post = (hours: unknown, extra: Record<string, string> = headers) =>
+    page.request.post(endpoint, { headers: extra, data: { hours } })
+  expect((await post(12)).status()).toBe(401)
+  const start = async (title: string) => {
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="' + title + '"]').getAttribute('href')
+    await page.goto(href!)
+    await page.getByRole('button', { name: '下载到手机', exact: true }).click()
+  }
+  const jobs = page.getByRole('dialog', { name: '手机下载中心' }).getByRole('listitem')
+  await start('星海列车')
+  await expect(jobs).toContainText('48 小时后过期')
+  await page.goto('/admin')
+  const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  const settings = page.getByRole('button', { name: '缓存设置' })
+  await settings.click()
+  const field = page.getByLabel('视频保留时间（小时）')
+  await expect(field).toHaveValue('48')
+  expect((await post(12, {})).status()).toBe(403)
+  expect((await post(12, { ...headers, Origin: 'https://example.org' })).status()).toBe(403)
+  for (const bad of [0, -1, 1.5, 721, '48', null]) expect((await post(bad)).status()).toBe(400)
+  expect((await (await page.request.get('/api/admin')).json()).phoneRetentionHours).toBe(48)
+  await field.fill('12')
+  await page.getByRole('button', { name: '保存时间' }).click()
+  await expect(page.getByRole('status')).toContainText('保留 12 小时')
+  await page.reload()
+  await settings.click()
+  await expect(field).toHaveValue('12')
+  await start('远山与河流')
+  await expect(jobs.filter({ hasText: '远山与河流' })).toContainText('12 小时后过期')
+  await expect(jobs.filter({ hasText: '星海列车' })).toContainText('48 小时后过期')
+  expect((await post(48)).ok()).toBeTruthy()
+})
+
 test('下载队列按状态筛选并打开本地播放', async ({ page }) => {
   await page.goto('/vod?downloads=1')
   await expect(page.locator('.job')).toHaveCount(3)
@@ -195,8 +288,97 @@ test('局域网视图仅显示手机保存，直接访问管理页不请求队�
 
 test.describe('触屏下载', () => {
   test.use({ hasTouch: true, isMobile: true })
+  test('关闭手机下载后可继续查看原进度，取消准备才释放任务', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const requests: string[] = []
+    let done = 263
+    let selection = { film: '', path: '' }
+    await page.route('**/api/phone-downloads**', (route) => {
+      const path = new URL(route.request().url()).pathname.split('/phone-downloads')[1]
+      requests.push(route.request().method() + path)
+      if (path.endsWith('/cancel')) return route.fulfill({ status: 204 })
+      if (!path) selection = route.request().postDataJSON()
+      const info = {
+        film: selection.film,
+        part: selection.path.slice('/media/'.length),
+        title: '远山与河流',
+        token: 'original',
+        mode: 'merge',
+        state: 'preparing',
+        done,
+        total: 1703,
+        bytes: 215600000,
+      }
+      return route.fulfill({ json: path ? [info] : info })
+    })
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="远山与河流"]').getAttribute('href')
+    await page.goto(href!)
+    const open = page.getByRole('button', { name: '下载到手机', exact: true })
+    const dialog = page.getByRole('dialog', { name: '手机下载中心' })
+    await open.tap()
+    await expect(dialog.getByRole('status')).toContainText('263 / 1703')
+    await dialog.getByLabel('关闭手机下载').tap()
+    await expect(dialog).toBeHidden()
+    done = 300
+    await open.tap()
+    await expect(dialog.getByRole('status')).toContainText('300 / 1703')
+    expect(requests.filter((r) => r.startsWith('POST'))).toEqual(['POST'])
+    await dialog.getByRole('button', { name: '取消准备' }).tap()
+    await expect
+      .poll(() => requests.filter((r) => r.startsWith('POST')))
+      .toEqual(['POST', 'POST/original/cancel'])
+    await expect(dialog).toBeHidden()
+  })
+
+  test('批量勾选分集，切换影片和刷新后可从顶部继续逐集保存', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 680 })
+    await page.route('**/api/status', (r) => r.fulfill({ json: { api: 2, service: 'TVHub', local: false } }))
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
+    const movie = await page.locator('.poster a[title="星海列车"]').getAttribute('href')
+    await page.goto(href!)
+    const open = page.getByRole('button', { name: '下载到手机', exact: true })
+    await open.tap()
+    const dialog = page.getByRole('dialog', { name: '手机下载中心' })
+    const parts = dialog.locator('.parts button')
+    await expect(parts.first()).toHaveAttribute('aria-pressed', 'true')
+    await parts.nth(1).tap()
+    const batch = page.waitForResponse((r) => r.url().endsWith('/phone-downloads/batch'))
+    await dialog.getByRole('button', { name: '加入下载中心 · 2 集' }).tap()
+    expect((await batch).ok()).toBeTruthy()
+    const jobs = dialog.getByRole('listitem')
+    await expect(jobs).toHaveCount(2)
+    await expect(jobs.first()).toContainText('第1集')
+    await expect(jobs.nth(1)).toContainText('第2集')
+    await dialog.getByLabel('关闭手机下载').tap()
+    await open.tap()
+    await expect(parts.nth(1)).toBeDisabled()
+    await dialog.getByLabel('关闭手机下载').tap()
+    await page.goto(movie!)
+    await open.tap()
+    await expect(jobs).toHaveCount(3)
+    await page.reload()
+    await page.getByRole('button', { name: '手机下载中心' }).tap()
+    await expect(jobs).toHaveCount(3)
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321)
+    for (const n of [1, 2]) {
+      const job = jobs.filter({ hasText: '第' + n + '集' })
+      const save = page.waitForEvent('download')
+      await job.getByRole('link', { name: '保存 MP4' }).tap()
+      const file = await save
+      expect(file.suggestedFilename()).toContain('第' + n + '集')
+      expect(await file.failure()).toBeNull()
+      await job.getByRole('button', { name: '移除' }).tap()
+      await expect(job).toHaveCount(0)
+    }
+    await expect(jobs).toHaveCount(1)
+    await expect(jobs).toContainText('星海列车')
+  })
+
   for (const [title, mode] of [
-    ['星海列车', 'direct'],
+    ['星海列车', 'mp4'],
     ['远山与河流', 'merge'],
     ['暮色飞船', 'saved'],
   ]) {
@@ -223,9 +405,14 @@ test.describe('触屏下载', () => {
       await button.tap()
       const ticket = await (await response).json()
       expect(ticket.mode).toBe(mode)
-      const dialog = page.getByRole('dialog', { name: '下载到手机' })
+      const dialog = page.getByRole('dialog', { name: '手机下载中心' })
       const save = dialog.getByRole('link', { name: '保存 MP4' })
       await expect(save).toBeVisible({ timeout: 20000 })
+      if (mode === 'merge') {
+        await dialog.getByLabel('关闭手机下载').tap()
+        await button.tap()
+        await expect(save).toHaveAttribute('href', '/api/phone-downloads/' + ticket.token + '/file')
+      }
       expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
       const downloaded = page.waitForEvent('download')
       await save.tap()

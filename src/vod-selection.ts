@@ -1,6 +1,7 @@
 import type { Source, Part } from './vod-client'
 import { compatible, versionOf, type ProbeResult, type Version } from './quality'
 import type { Candidate } from './playback-client'
+import { isPhonePlayback } from './shared/phone'
 
 export function variant(source: Source, part: Part) {
   const base = source.version || {}
@@ -39,6 +40,7 @@ export function choices(
         last: opts.last === candidate.id,
         cached: episode.cached,
         local: !!episode.local,
+        temporary: isPhonePlayback(episode.local),
         height:
           details.resolution === '4K'
             ? 2160
