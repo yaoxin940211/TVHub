@@ -146,11 +146,18 @@ function resetWait() {
   waitingSince = 0
   standby = undefined
 }
+function startEpisode(source: Source, episode: Part) {
+  const saved =
+    !locked.value && !episode.local
+      ? optionsFor(source, episode).find((choice) => choice.episode.local)
+      : undefined
+  void start(saved?.source || source, saved?.episode || episode)
+}
 function chooseEpisode(key: string) {
   const episode = line.value?.episodes.find((e) => e.key === key)
   if (episode && line.value) {
     screen.value?.focus()
-    void start(line.value, episode)
+    startEpisode(line.value, episode)
   }
 }
 function chooseNext() {
@@ -162,7 +169,7 @@ function playNext() {
   const chosen = selectedNext()
   if (chosen && (!locked.value || locked.value === chosen.source.id))
     void start(chosen.source, chosen.episode)
-  else void start(line.value, nextPart.value)
+  else startEpisode(line.value, nextPart.value)
 }
 
 function remember(finished = false) {
@@ -531,7 +538,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div v-if="line.provider" class="row cache-note">
-            <span v-if="part.local">正在播放本地文件</span>
+            <span v-if="part.local">正在播放服务电脑上的已下载视频</span>
             <span v-else>本集缓存 {{ Math.floor(cacheInfo.cached * 100) }}%</span>
             <button
               v-if="local && !part.local"

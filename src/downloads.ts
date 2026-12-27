@@ -74,16 +74,18 @@ export function installDownloads(
   )
   const save = (job: Job) => persist.run(job.id, JSON.stringify(job))
   const jobs = new Map<string, Job>()
+  const saved = new Map<string, Job>()
+  const playbackId = (job: Job) => mediaFingerprint(job.id).slice(0, 24)
   const follows = new Map<string, Follow>()
   const active = new Map<string, AbortController>()
   const transfers = new Map<string, Promise<void>>()
   const removing = new Set<string>()
   const scheduled = new Set<string>()
   let config: Config = { ...defaults, root: roots[0], folder: '' }
-  const saved = store.prepare("SELECT data FROM config WHERE key='settings'").get()
-  if (saved)
+  const storedConfig = store.prepare("SELECT data FROM config WHERE key='settings'").get()
+  if (storedConfig)
     try {
-      const settings = JSON.parse(String(saved.data))
+      const settings = JSON.parse(String(storedConfig.data))
       config = {
         ...settingsFor(settings),
         root: roots.includes(settings.root) ? settings.root : roots[0],
@@ -99,6 +101,8 @@ export function installDownloads(
     return within(job.root, job.file)
   }
   function update(job: Job, state: State, error = '') {
+    if (state === 'done') saved.set(playbackId(job), job)
+    else if (job.state === 'done') saved.delete(playbackId(job))
     job.state = state
     job.error = error
     job.speed = 0
@@ -130,7 +134,7 @@ export function installDownloads(
     }
     const file = location(job)
     if (existsSync(file)) {
-      job.bytes = statSync(file).size
+      if (job.state !== 'done' || !job.bytes) job.bytes = statSync(file).size
       update(job, 'done')
     } else if (job.state === 'done') update(job, 'failed', '文件已移动或删除')
     else if (['downloading', 'merging'].includes(job.state)) update(job, 'queued')
@@ -488,6 +492,7 @@ export function installDownloads(
               }
               store.prepare('DELETE FROM jobs WHERE id=?').run(job.id)
               jobs.delete(job.id)
+              saved.delete(playbackId(job))
               count++
             }
           } finally {
@@ -509,32 +514,55 @@ export function installDownloads(
     }
   })
   pump()
-  const localFile = (film: string, url: string) => {
-    const fingerprint = mediaFingerprint(url)
-    const job = [...jobs.values()].find(
-      (j) => j.state === 'done' && j.film === film && j.fingerprint === fingerprint,
+  function checkedFile(job: Job) {
+    if (job.state !== 'done' || removing.has(job.id)) return
+    const file = location(job)
+    const actual = realpathSync(file)
+    const stat = lstatSync(file)
+    if (
+      actual === within(realpathSync(job.root), job.file) &&
+      stat.isFile() &&
+      stat.size &&
+      stat.size === job.bytes
     )
-    return job ? '/api/downloads/' + job.id + '/play' : undefined
+      return actual
   }
-  // Resolve a completed episode internally. Never expose the queue, job ID or disk path over LAN.
   function completedFile(item: MediaItem) {
-    for (const job of jobs.values()) {
-      if (job.state !== 'done' || removing.has(job.id) || job.film !== item.film || !roots.includes(job.root))
-        continue
+    for (const job of saved.values()) {
+      if (job.film !== item.film) continue
       try {
-        if (job.fingerprint !== item.fingerprint) {
-          // A signed URL may have refreshed since the download. Require the same provider, group and edition.
-          if (job.source !== item.source || job.code !== item.code || job.episode !== item.episode) continue
-          resolveDownload(new Map([[item.path, item]]), job)
-        }
-        const file = location(job)
-        const actual = realpathSync(file)
-        if (actual !== within(realpathSync(job.root), job.file) || !lstatSync(file).isFile()) continue
-        return actual
-      } catch {
-        continue
-      }
+        resolveDownload(new Map([[item.path, item]]), job)
+        const file = checkedFile(job)
+        if (file) return file
+      } catch {}
     }
   }
-  return Object.assign(store, { summary, localFile, completedFile })
+  function playbackPath(path: string, id: string) {
+    return path.replace(/\.(mp4|m3u8)$/, '.' + id + '.mp4')
+  }
+  function savedPaths(film: string) {
+    const paths = new Map<string, string>()
+    let options: Map<string, MediaItem> | undefined
+    for (const [id, job] of saved) {
+      if (job.film !== film) continue
+      options ??= downloadOptions(library, film)
+      try {
+        const item = resolveDownload(options, job)
+        if (checkedFile(job)) paths.set(item.path, playbackPath(item.path, id))
+      } catch {}
+    }
+    return paths
+  }
+  // Recheck the enabled catalog and file on every range request, including stale links.
+  function playbackFile(key: string) {
+    const [mediaKey, id] = key.split('.')
+    const job = saved.get(id)
+    if (!job) return
+    try {
+      const options = downloadOptions(library, job.film, mediaKey)
+      const item = resolveDownload(options, job)
+      if (playbackPath(item.path, id) === '/media/' + key) return checkedFile(job)
+    } catch {}
+  }
+  return Object.assign(store, { summary, savedPaths, playbackFile, completedFile })
 }

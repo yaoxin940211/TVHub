@@ -1,6 +1,7 @@
 import express, { type Express, type Request, type RequestHandler } from 'express'
 import { origin } from './iptv.ts'
 import { knownDuration } from './media.ts'
+import type { SavedPaths } from './vod-api.ts'
 import {
   authenticate,
   identity,
@@ -36,7 +37,7 @@ function token(req: Request) {
     ''
   )
 }
-export function installEmby(app: Express, serverId: string, serve: RequestHandler) {
+export function installEmby(app: Express, serverId: string, serve: RequestHandler, savedPaths?: SavedPaths) {
   const api = express.Router()
   const info = (req: Request) => ({
     Id: serverId,
@@ -193,7 +194,7 @@ export function installEmby(app: Express, serverId: string, serve: RequestHandle
     const q = lower(req.query),
       path = req.path.toLowerCase().replace(/\/$/, ''),
       user = res.locals.user.id
-    const lib = library(serverId, user, origin(req))
+    const lib = library(serverId, user, origin(req), savedPaths)
     const start = Math.max(0, parseInt(q.startindex) || 0)
     const limit = Math.min(500, Math.max(1, parseInt(q.limit) || 100))
     const page = (items: unknown[]) =>
@@ -267,7 +268,9 @@ export function installEmby(app: Express, serverId: string, serve: RequestHandle
   api.get(
     ['/Items/:id', '/Users/:user/Items/:id', '/Users/:user/Items/:id/UserData', '/UserItems/:id/UserData'],
     (req, res) => {
-      const node = library(serverId, res.locals.user.id, origin(req)).detail(String(req.params.id))
+      const node = library(serverId, res.locals.user.id, origin(req), savedPaths).detail(
+        String(req.params.id),
+      )
       if (!node) return res.sendStatus(404)
       // VidHub reads a movie's default file on the details screen. Keep
       // all alternate providers available from PlaybackInfo.
@@ -284,7 +287,7 @@ export function installEmby(app: Express, serverId: string, serve: RequestHandle
   )
   const playback: RequestHandler = (req, res) => {
     const id = String(req.params.id),
-      item = locate(id)
+      item = locate(id, savedPaths)
     if (!item) return res.sendStatus(404)
     const state = progress(res.locals.user.id, item.title.film, item.key)
     const options = { ...lower(req.query), ...lower(req.body) }
@@ -303,11 +306,12 @@ export function installEmby(app: Express, serverId: string, serve: RequestHandle
       '/Videos/:id/original.:ext',
     ],
     (req, res, next) => {
-      const item = locate(String(req.params.id))
+      const item = locate(String(req.params.id), savedPaths)
       if (!item) return res.sendStatus(404)
       const source = lower(req.query).mediasourceid
       const line = item.lines.find((l) => l.path.split('/').pop()!.split('.')[0] === source) || item.lines[0]
-      res.locals.mediaKey = line.path.slice('/media/'.length)
+      const path = line.local && !/\.(m3u8|ts)$/i.test(req.path) ? line.local : line.path
+      res.locals.mediaKey = path.slice('/media/'.length)
       res.locals.playbackTitle = item.title.name + ' · ' + line.label
       res.locals.playbackSource = line.provider
       // Infuse's Emby reader opens /stream as one seekable file. It does not

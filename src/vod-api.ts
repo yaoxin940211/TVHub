@@ -54,11 +54,8 @@ async function image(url: string) {
   }
   return { type, bytes }
 }
-export function installVod(
-  app: Express,
-  cache?: VideoCache,
-  localFile?: (film: string, url: string) => string | undefined,
-) {
+export type SavedPaths = (film: string) => ReadonlyMap<string, string>
+export function installVod(app: Express, cache?: VideoCache, savedPaths?: SavedPaths) {
   mkdirSync(posterDirectory, { recursive: true })
   app.get('/api/logos/:id', async (req, res) => {
     const url = streamLogo(Number(req.params.id))
@@ -123,6 +120,7 @@ export function installVod(
     const actors = field('actors'),
       director = field('director')
     const synopsis = rows.find((row) => String(row.synopsis).length > 10)?.synopsis || rows[0].synopsis
+    const saved = savedPaths?.(String(film))
     const routes = rows.flatMap((row) => {
       const groups: Route[] = JSON.parse(String(row.routes))
       return groups.map((g, i) => ({
@@ -132,15 +130,19 @@ export function installVod(
         version: g.version || versionOf(String(row.name), String(row.remark), g.code),
         issues: g.issues || episodeIssues(g.episodes),
         name: row.provider + (groups.length > 1 ? ' · ' + g.code : ''),
-        episodes: g.episodes.map(({ key, label, url }, j) => ({
-          version: versionOf(label),
-          cached: cache?.coverage(url) || undefined,
-          pinned: cache?.isPinned(url) || undefined,
-          local: res.locals.local ? localFile?.(String(film), url) : undefined,
-          key,
-          label,
-          path: '/media/v' + row.id + '-' + i + '-' + j + (/\.mp4(?:\?|$)/i.test(url) ? '.mp4' : '.m3u8'),
-        })),
+        episodes: g.episodes.map(({ key, label, url }, j) => {
+          const path =
+            '/media/v' + row.id + '-' + i + '-' + j + (/\.mp4(?:\?|$)/i.test(url) ? '.mp4' : '.m3u8')
+          return {
+            version: versionOf(label),
+            cached: cache?.coverage(url) || undefined,
+            pinned: cache?.isPinned(url) || undefined,
+            local: saved?.get(path),
+            key,
+            label,
+            path,
+          }
+        }),
       }))
     })
     return catalogJson(res, {

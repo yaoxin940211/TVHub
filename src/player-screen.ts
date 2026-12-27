@@ -13,9 +13,28 @@ export function controlTimeout(hide: () => void) {
 }
 
 type LandscapeOrientation = ScreenOrientation & { lock?: (mode: 'landscape') => Promise<void> }
+type WebKitVideo = HTMLVideoElement & {
+  webkitSupportsFullscreen?: boolean
+  webkitEnterFullscreen?: () => void
+}
+
+// iPhone can present just the video. The system owns the controls and exit,
+// so keep the page in its inline layout underneath the native player.
+function presentVideo(video?: WebKitVideo) {
+  if (!video?.webkitEnterFullscreen || video.webkitSupportsFullscreen === false) return false
+  try {
+    video.webkitEnterFullscreen()
+    return true
+  } catch {
+    return false
+  }
+}
 
 // Fullscreen the outer box so the inner stage can rotate even in native fullscreen.
-export function playerScreen(element: () => HTMLElement | undefined) {
+export function playerScreen(
+  element: () => HTMLElement | undefined,
+  video: () => HTMLVideoElement | undefined,
+) {
   const expanded = ref(false)
   let locked: ScreenOrientation | undefined
   function leave() {
@@ -32,13 +51,25 @@ export function playerScreen(element: () => HTMLElement | undefined) {
     if (expanded.value) return leave()
     const el = element()
     if (!el) return
-    expanded.value = true
-    if (web) return
     const doc = el.ownerDocument
+    if (web) {
+      expanded.value = true
+      return
+    }
+    if (doc.fullscreenEnabled === false || !el.requestFullscreen) {
+      expanded.value = !presentVideo(video())
+      return
+    }
+    expanded.value = true
     try {
-      await el.requestFullscreen()
-      if (doc.fullscreenElement !== el) return
-      if (!expanded.value) return await doc.exitFullscreen()
+      await el.requestFullscreen({ navigationUI: 'hide' })
+    } catch {
+      if (expanded.value && presentVideo(video())) expanded.value = false
+      return
+    }
+    if (doc.fullscreenElement !== el) return
+    if (!expanded.value) return doc.exitFullscreen().catch(() => {})
+    try {
       const orientation = doc.defaultView?.screen.orientation as LandscapeOrientation | undefined
       if (orientation?.lock) {
         await orientation.lock('landscape')
@@ -46,7 +77,7 @@ export function playerScreen(element: () => HTMLElement | undefined) {
         else orientation.unlock?.()
       }
     } catch {
-      // The portrait CSS layout also works without fullscreen or orientation permission.
+      // Keep fullscreen and rotate the stage in CSS when landscape locking is denied.
     }
   }
   function fullscreenChanged() {

@@ -2,7 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { playerScreen, controlTimeout } from '../src/player-screen.ts'
 
-function player() {
+function player(enterVideo?: () => void) {
+  const video = enterVideo
+    ? ({ webkitEnterFullscreen: enterVideo } as unknown as HTMLVideoElement)
+    : undefined
+  const requests: (FullscreenOptions | undefined)[] = []
   const calls: string[] = []
   const orientation = {
     async lock(mode: string) {
@@ -13,6 +17,7 @@ function player() {
     },
   }
   const doc = {
+    fullscreenEnabled: true,
     defaultView: { screen: { orientation } },
     fullscreenElement: null as HTMLElement | null,
     async exitFullscreen() {
@@ -21,19 +26,61 @@ function player() {
   }
   const el = {
     ownerDocument: doc,
-    async requestFullscreen() {
+    async requestFullscreen(options?: FullscreenOptions) {
+      requests.push(options)
       doc.fullscreenElement = el
     },
   } as unknown as HTMLElement
-  return { ...playerScreen(() => el), el, doc, orientation, calls }
+  return {
+    ...playerScreen(
+      () => el,
+      () => video,
+    ),
+    el,
+    doc,
+    orientation,
+    calls,
+    requests,
+  }
 }
 
+test('手机不允许容器全屏时，在点击内直接打开系统视频播放器，不旋转网页', async () => {
+  let entries = 0
+  const p = player(() => entries++)
+  p.doc.fullscreenEnabled = false
+  const entering = p.landscape()
+  assert.equal(entries, 1)
+  await entering
+  assert.equal(p.expanded.value, false)
+  assert.deepEqual(p.requests, [])
+  assert.deepEqual(p.calls, [])
+})
+
+test('容器全屏请求被拒绝时尝试原生视频全屏，原生调用失败才回退网页', async () => {
+  let entries = 0
+  const p = player(() => {
+    if (++entries === 2) throw Error('视频尚未就绪')
+  })
+  p.el.requestFullscreen = async () => {
+    throw Error('不支持容器全屏')
+  }
+  await p.landscape()
+  assert.equal(entries, 1)
+  assert.equal(p.expanded.value, false)
+  await p.landscape()
+  assert.equal(entries, 2)
+  assert.equal(p.expanded.value, true)
+})
+
 test('手机拒绝方向锁时仍保持横屏布局，系统退出全屏时恢复', async () => {
-  const p = player()
+  let entries = 0
+  const p = player(() => entries++)
   p.orientation.lock = async () => {
     throw Error('竖屏锁定')
   }
   await p.landscape()
+  assert.deepEqual(p.requests, [{ navigationUI: 'hide' }])
+  assert.equal(entries, 0)
   assert.equal(p.expanded.value, true)
   assert.equal(p.doc.fullscreenElement, p.el)
   await p.doc.exitFullscreen()
@@ -56,8 +103,11 @@ test('浏览器拒绝全屏时仍可进入和退出网页横屏', async () => {
 })
 
 test('选择网页全屏时不申请系统全屏或方向锁', async () => {
-  const p = player()
+  let entries = 0
+  const p = player(() => entries++)
+  p.doc.fullscreenEnabled = false
   await p.landscape(true)
+  assert.equal(entries, 0)
   assert.equal(p.expanded.value, true)
   assert.equal(p.doc.fullscreenElement, null)
   await p.landscape()
