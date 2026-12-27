@@ -637,3 +637,83 @@ test.describe('触屏下载', () => {
     })
   }
 })
+
+test('管理员在手机上勾选并导出来源，预览导入文件后只添加新来源', async ({ page, preview }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const endpoint = '/api/admin/add'
+  const headers = { 'X-TVHub': '1' }
+  const store = { kind: 'store', title: '分享的多仓', address: 'https://media.tvhub.test/stores.json?demo=1' }
+  const data = { kind: 'file', sources: [store] }
+  expect((await page.request.post(endpoint, { headers, data })).status()).toBe(401)
+  await page.goto('/admin')
+  const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await button('登录').click()
+  await button('导出来源').click()
+  expect((await page.request.post(endpoint, { data })).status()).toBe(403)
+  expect(
+    (
+      await page.request.post(endpoint, { data, headers: { ...headers, Origin: 'http://external.test' } })
+    ).status(),
+  ).toBe(403)
+  expect(
+    (
+      await page.request.post(endpoint, {
+        headers,
+        data: { kind: 'file', sources: [{ ...store, address: 'http://127.0.0.1/' }] },
+      })
+    ).status(),
+  ).toBe(400)
+  const modal = page.getByRole('dialog')
+  await expect(button('下载文件')).toBeDisabled()
+  await modal.getByLabel('筛选类型').selectOption('epg')
+  await modal.getByLabel('全选当前列表').check()
+  await modal.getByLabel('筛选类型').selectOption('')
+  await modal.getByLabel('模拟片库').check()
+  await expect(modal.getByText('已选 2 条')).toBeVisible()
+  expect(await modal.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+  const downloading = page.waitForEvent('download')
+  await button('下载文件').click()
+  const download = await downloading
+  const buffer = readFileSync(await download.path())
+  const file = JSON.parse(buffer.toString())
+  expect(file.sources.map((s: { kind: string }) => s.kind)).toEqual(['epg', 'vod'])
+  await button('多仓订阅').click()
+  await button('导入来源').click()
+  const input = modal.getByLabel('选择来源文件')
+  const upload = (buffer: Buffer) =>
+    input.setInputFiles({ name: download.suggestedFilename(), mimeType: 'application/json', buffer })
+  await upload(Buffer.from('{'))
+  await expect(modal.getByRole('alert')).toContainText('JSON')
+  await upload(buffer)
+  await expect(modal.getByText('跳过 2 条重复')).toBeVisible()
+  await expect(button('确认导入')).toBeDisabled()
+  file.sources.push(store, store)
+  await upload(Buffer.from(JSON.stringify(file)))
+  await expect(modal.getByText('已选 1 条')).toBeVisible()
+  await expect(modal.getByText('含参数')).toBeVisible()
+  await button('确认导入').click()
+  await expect(page.getByText('已添加 1 个来源，跳过 3 个重复来源')).toBeVisible()
+  await expect(page.getByText('分享的多仓', { exact: true })).toBeVisible()
+  await expect(page.getByText('上次扫描新增 1 个来源')).toBeVisible()
+
+  // Observe batching without scheduling dozens of scans on the shared preview.
+  const batches: number[] = []
+  await page.route('**/api/admin/add', async (route) => {
+    const { sources } = route.request().postDataJSON()
+    batches.push(sources.length)
+    await route.fulfill({ json: { added: sources.length, skipped: 0 } })
+  })
+  await button('导入来源').click()
+  const text = Array.from({ length: 31 }, (_, i) => '直播,测试' + i + ',https://media.tvhub.test/' + i).join(
+    '\n',
+  )
+  await input.setInputFiles({ name: '测试.txt', mimeType: 'text/plain', buffer: Buffer.from(text) })
+  await expect(modal.getByText('已选 31 条')).toBeVisible()
+  await button('确认导入').click()
+  await expect(page.getByText('已添加 31 个来源，跳过 0 个重复来源')).toBeVisible()
+  expect(batches).toEqual([30, 1])
+})

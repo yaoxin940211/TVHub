@@ -13,6 +13,8 @@ import {
   HardDrive,
   Smartphone,
   ArrowUpCircle,
+  Download,
+  Upload,
   ExternalLink,
 } from '@lucide/vue'
 import { state, channels, refresh, time, good, available, full } from './client'
@@ -23,6 +25,14 @@ import type { AdminOverview, Source, Store } from './shared/admin'
 import { defaultPhoneHours, maxPhoneHours, validPhoneHours } from './shared/phone'
 const CatalogRules = defineAsyncComponent(() => import('./CatalogRules.vue'))
 const Monitor = defineAsyncComponent(() => import('./Monitor.vue'))
+const SourceTransfer = defineAsyncComponent(() => import('./SourceTransfer.vue'))
+const transfer = ref<'import' | 'export'>()
+function finishTransfer(message: string) {
+  transfer.value = undefined
+  importResult.value = message
+  storeId.value = undefined
+  void load()
+}
 const clientSettings = ref({ users: [] as { id: string; name: string }[], lan: [] as string[], port: 3000 })
 const stores = ref<Store[]>([])
 const sources = ref<Source[]>([]),
@@ -409,16 +419,22 @@ onUnmounted(() => {
             {{ v }}
           </button>
         </div>
-        <div class="actions" v-if="selectedStore">
-          <span class="sub">来自 {{ selectedStore.title }}</span>
-          <button @click="storeId = undefined">查看全部{{ view }}</button>
-        </div>
-        <div class="actions" v-else-if="view === '直播源' || isVod">
-          <button @click="run('sync')" :disabled="syncing || busy"><RefreshCw :size="16" />全部同步</button
-          ><button class="primary" @click="open('添加来源')"><Plus :size="17" />添加来源</button>
-        </div>
-        <div class="actions" v-else-if="isStore">
-          <button class="primary" @click="open('添加多仓订阅')"><Plus :size="17" />添加多仓订阅</button>
+        <div class="actions" v-if="view === '直播源' || isVod || isStore">
+          <template v-if="selectedStore">
+            <span class="sub">来自 {{ selectedStore.title }}</span>
+            <button @click="storeId = undefined">查看全部{{ view }}</button>
+          </template>
+          <button v-else-if="!isStore" @click="run('sync')" :disabled="syncing || busy">
+            <RefreshCw :size="16" />全部同步
+          </button>
+          <button @click="transfer = 'import'" :disabled="busy"><Upload :size="16" />导入来源</button>
+          <button @click="transfer = 'export'" :disabled="busy"><Download :size="16" />导出来源</button>
+          <button v-if="isStore" class="primary" @click="open('添加多仓订阅')">
+            <Plus :size="17" />添加多仓订阅
+          </button>
+          <button v-else-if="!selectedStore" class="primary" @click="open('添加来源')">
+            <Plus :size="17" />添加来源
+          </button>
         </div>
         <div class="actions" v-else-if="view === '线路检测'">
           <button @click="run('check')" :disabled="!!state.pending || busy">
@@ -426,6 +442,16 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+      <SourceTransfer
+        v-if="transfer"
+        :mode="transfer"
+        :api="api"
+        :sources="sources"
+        :stores="stores"
+        :fallback="isStore ? 'store' : isVod ? 'vod' : 'list'"
+        @close="transfer = undefined"
+        @imported="finishTransfer"
+      />
       <p class="teal" role="status" v-if="importResult && !dialog">{{ importResult }}</p>
       <p class="alert" v-if="error && !dialog">{{ error }}</p>
       <form class="collect" v-if="isVod && !selectedStore" @submit.prevent="run('collect')">
