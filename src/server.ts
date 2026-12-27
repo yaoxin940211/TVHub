@@ -6,7 +6,7 @@ import { syncAll, scheduleChecks } from './library.ts'
 const port = Number(process.env.PORT || 3000)
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('PORT 必须是 1 到 65535 的整数')
 const localOnly = process.env.TVHUB_LOCAL_ONLY === '1'
-const { server, updates, lan } = createService(port, localOnly)
+const { server, updates, lan, stores } = createService(port, localOnly)
 server.listen(port, localOnly ? '127.0.0.1' : '0.0.0.0', () => {
   const home = 'http://127.0.0.1:' + port
   console.log('TVHub 已启动，按 Ctrl+C 停止服务。')
@@ -30,9 +30,11 @@ server.listen(port, localOnly ? '127.0.0.1' : '0.0.0.0', () => {
     setInterval(updates.check, 24 * 60 * 60 * 1000).unref()
   }
   if (process.env.TVHUB_OFFLINE === '1') return
+  stores.syncDue()
   syncAll()
   scheduleChecks()
   cron.schedule('*/10 * * * *', () => {
+    stores.syncDue()
     syncAll()
     scheduleChecks()
   })

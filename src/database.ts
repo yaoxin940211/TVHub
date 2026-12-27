@@ -39,6 +39,13 @@ function migrate(db: DatabaseSync, defaults: boolean) {
   CREATE TABLE IF NOT EXISTS sources(
    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, kind TEXT, address TEXT, category TEXT,
    enabled INTEGER DEFAULT 1, updated INTEGER DEFAULT 0, error TEXT DEFAULT '', count INTEGER DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS stores(
+   id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, address TEXT UNIQUE NOT NULL,
+   enabled INTEGER DEFAULT 1, updated INTEGER DEFAULT 0, added INTEGER DEFAULT 0, message TEXT DEFAULT '');
+  CREATE TABLE IF NOT EXISTS store_entries(
+   store INTEGER REFERENCES stores ON DELETE CASCADE, source INTEGER REFERENCES sources ON DELETE SET NULL,
+   kind TEXT NOT NULL, source_key TEXT NOT NULL, PRIMARY KEY(store,source_key));
+  CREATE INDEX IF NOT EXISTS store_source ON store_entries(source);
   CREATE TABLE IF NOT EXISTS guide_suggestions(
    source INTEGER REFERENCES sources ON DELETE CASCADE,address TEXT,PRIMARY KEY(source,address));
   CREATE TABLE IF NOT EXISTS streams(

@@ -1,6 +1,7 @@
 import type { ChannelList } from './shared/live.ts'
 import type { AdminOverview } from './shared/admin.ts'
 import { installAssets, catalogJson } from './assets.ts'
+import { StoreSubscriptions } from './stores.ts'
 import { subscriptions } from './subscriptions.ts'
 import { installPlayback } from './playback-api.ts'
 import { installMonitor } from './monitor.ts'
@@ -91,6 +92,18 @@ export function createService(port: number, localOnly: boolean, development = fa
   )
   app.get('/api/guide', (req, res) => res.json(guide(String(req.query.name))))
   installAuth(app)
+  const stores = new StoreSubscriptions(db, syncSource)
+  server.once('close', () => stores.close())
+  app.post('/api/admin/stores', (req, res) => {
+    try {
+      const { action, id, title, address } = req.body || {}
+      if (action === 'add') return res.json({ id: stores.add(title, address) })
+      stores.change(action, Number(id))
+      res.json({ ok: true })
+    } catch (error) {
+      res.status(400).json({ error: reason(error) })
+    }
+  })
   const serverId = installViewers(app)
   const videoCache = new VideoCache()
   const downloads = installDownloads(app, db, undefined, undefined, videoCache)
@@ -119,6 +132,7 @@ export function createService(port: number, localOnly: boolean, development = fa
       cache: videoCache.status(),
       updates: updates.status,
       local: res.locals.local,
+      stores: stores.list(),
       sources: db
         .prepare(
           `SELECT s.id,title,kind,CASE WHEN kind='inline' THEN '' ELSE address END AS address,enabled,updated,error,count,
@@ -231,5 +245,5 @@ export function createService(port: number, localOnly: boolean, development = fa
     installAssets(app)
     app.get(['/admin', '/vod'], (_req, res) => res.sendFile('index.html', { root: 'dist' }))
   }
-  return { app, server, updates, lan, downloads }
+  return { app, server, updates, lan, downloads, stores }
 }

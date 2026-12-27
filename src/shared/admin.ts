@@ -24,7 +24,22 @@ export type UpdateStatus = {
   failed: boolean
 }
 
+export type Store = {
+  id: number
+  title: string
+  address: string
+  updated: number
+  enabled: number
+  added: number
+  vod: number
+  live: number
+  message: string
+  scanning: boolean
+  sources: number[]
+}
+
 export type AdminOverview = {
+  stores: Store[]
   sources: Source[]
   local: boolean
   port: number

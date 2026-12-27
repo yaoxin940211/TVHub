@@ -14,8 +14,12 @@ export async function bundleServer(runtime, portable) {
       'import.meta.url': 'undefined',
       'process.env.TVHUB_BUNDLE': JSON.stringify(portable ? 'portable' : 'server'),
     },
-    // node-cron's ESM build reads import.meta.url, unavailable in a CJS bundle.
-    alias: { 'node-cron': createRequire(import.meta.url).resolve('node-cron') },
+    alias: {
+      // node-cron's ESM build reads import.meta.url, unavailable in a CJS bundle.
+      'node-cron': createRequire(import.meta.url).resolve('node-cron'),
+      // The UMD loader hides its relative requires from esbuild.
+      'jsonc-parser': createRequire(import.meta.url).resolve('jsonc-parser/lib/esm/main.js'),
+    },
     outfile: join(runtime, 'server.cjs'),
   })
   await build({

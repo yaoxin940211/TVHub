@@ -244,7 +244,14 @@ export function storePage(
 export type SyncProgress = { added: number; changed: number; removed: number; bytes: number }
 type Item = Record<string, unknown>
 export type VodPage = { items: Item[]; pages: number; total: number; bytes?: number }
-async function getPage(base: string, page: number, keyword: string, size = 100): Promise<VodPage> {
+export async function getPage(
+  base: string,
+  page: number,
+  keyword: string,
+  size = 100,
+  signal = AbortSignal.timeout(35000),
+  maxBytes = 32 * 1024 * 1024,
+): Promise<VodPage> {
   const url = new URL(base)
   for (const [key, value] of Object.entries({
     ac: 'detail',
@@ -254,8 +261,8 @@ async function getPage(base: string, page: number, keyword: string, size = 100):
   }))
     url.searchParams.set(key, value)
   if (keyword) url.searchParams.set('wd', keyword)
-  const response = await openRemote(url.href, AbortSignal.timeout(35000))
-  const body = (await readBytes(response, 32 * 1024 * 1024)).toString().replace(/^\uFEFF/, '')
+  const response = await openRemote(url.href, signal)
+  const body = (await readBytes(response, maxBytes)).toString().replace(/^\uFEFF/, '')
   let data
   try {
     data = JSON.parse(body)

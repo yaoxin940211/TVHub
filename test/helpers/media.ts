@@ -68,6 +68,14 @@ export function generateMedia() {
     const target = new URL(url)
     const path = target.pathname
     if (target.origin !== origin || path === playback.failedPath) throw Error('模拟来源不可用')
+    if (path === '/stores.json') return Response.json({ urls: [{ url: './store.json' }] })
+    if (path === '/store.json')
+      return Response.json({
+        sites: [{ type: 1, name: '模拟片库', api: '/catalog' }],
+        lives: [{ name: '多仓测试频道', url: '/channels.txt' }],
+      })
+    if (path === '/channels.txt')
+      return Object.defineProperty(new Response('模拟频道,' + origin + '/demo.m3u8'), 'url', { value: url })
     if (path === playback.slowPath) await wait(playback.stallMs, undefined, { signal })
     const bytes =
       path === '/poster.png'
