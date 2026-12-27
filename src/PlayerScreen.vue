@@ -15,6 +15,7 @@ import {
   Play,
   Rewind,
   Scan,
+  Settings2,
   SkipBack,
   SkipForward,
   Volume2,
@@ -37,11 +38,12 @@ const props = defineProps<{
   path?: string
   live?: boolean
   canNext?: boolean
+  settings?: boolean
   items?: { key: string; label: string; detail?: string }[]
   selected?: string
   busy?: boolean
 }>()
-const emit = defineEmits<{ step: [direction: -1 | 1]; choose: [key: string] }>()
+const emit = defineEmits<{ step: [direction: -1 | 1]; choose: [key: string]; settings: [] }>()
 const screenEl = ref<HTMLDivElement>()
 const lastControl = ref<HTMLButtonElement>()
 const { expanded, landscape, leave, fullscreenChanged } = playerScreen(
@@ -386,6 +388,14 @@ onBeforeUnmount(() => {
             @click="fill = !fill"
           >
             <Scan :size="20" />
+          </button>
+          <button
+            v-if="expanded && settings"
+            title="播放设置"
+            aria-label="播放设置"
+            @click.stop="emit('settings')"
+          >
+            <Settings2 :size="20" />
           </button>
           <button
             v-if="items?.length"
@@ -823,6 +833,9 @@ onBeforeUnmount(() => {
   }
 }
 @container (max-width:620px) {
+  .stage:has(.skip-prompt) .compact-ahead {
+    visibility: hidden;
+  }
   .controls,
   .feedback {
     --gap: 10px;

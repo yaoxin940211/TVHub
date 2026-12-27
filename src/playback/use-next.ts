@@ -27,7 +27,7 @@ export function useNext(
     preparedPlan = undefined
     prepared.value = ''
   }
-  async function preloadNext(v: HTMLVideoElement) {
+  async function preloadNext(v: HTMLVideoElement, end: number) {
     const next = nextPart.value,
       current = line.value
     if (
@@ -41,7 +41,7 @@ export function useNext(
       nextPhase >= 5
     )
       return
-    const left = v.duration - v.currentTime
+    const left = end - v.currentTime
     if (left > 180 || left < 1 || bufferLeft(v) < Math.min(14 * speed.value, left - 0.5)) return
     if (nextPhase === 0) {
       nextPhase = 1
