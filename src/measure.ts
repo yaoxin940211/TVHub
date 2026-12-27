@@ -7,6 +7,7 @@ import { bytes } from './runtime.ts'
 import { inspect, windowState, playlistSeconds } from './media.ts'
 
 const probeGet = remotePool(4)
+const vodProbeGet = remotePool(4, 'vod')
 const plans = new Map<string, { time: number; text: string; base: string }>()
 const remembered = new Map<string, { time: number; result: ProbeResult }>()
 const sampleSize = 128 * 1024
@@ -31,7 +32,7 @@ export async function measure(
   signal: AbortSignal,
   options: CheckOptions = {},
 ): Promise<ProbeResult> {
-  const { live = false, deep = false, cache, fetch = probeGet, force = false } = options
+  const { live = false, deep = false, cache, fetch = live ? probeGet : vodProbeGet, force = false } = options
   const memo = measured(url, live)
   if (!force && memo && !deep) return memo
   const start = performance.now()

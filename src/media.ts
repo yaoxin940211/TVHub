@@ -168,11 +168,11 @@ export function installMedia(
   channelName?: (id: string) => string | undefined,
 ) {
   const secret = randomBytes(32)
-  const vodGet = meter(fetchMedia, 'vod')
+  const vodGet = meter(fetchMedia === openMedia ? remotePool(6, 'vod') : fetchMedia, 'vod')
   const liveGet = shareMedia(meter(fetchMedia, 'live'))
   const manifests = shareMedia(vodGet)
   const cached = shareMedia(cache?.wrap(vodGet) ?? vodGet)
-  const ts = fetchMedia === openMedia ? meter(remotePool(10), 'vod') : vodGet
+  const ts = fetchMedia === openMedia ? meter(remotePool(10, 'vod'), 'vod') : vodGet
   const readTs = createTsReader(ts, cache?.wrap(ts))
   const refs = new Map<
     string,
@@ -323,7 +323,7 @@ export function installMedia(
     res.on('close', () => ctrl.abort())
     const signal = AbortSignal.any([
       ctrl.signal,
-      AbortSignal.timeout(mp4 ? 14400000 : item.manifest ? 12000 : 30000),
+      AbortSignal.timeout(mp4 ? 14400000 : item.manifest ? (item.onDemand ? 20000 : 12000) : 30000),
     ])
     try {
       if (entry && !mp4 && res.locals.infuseFile) {

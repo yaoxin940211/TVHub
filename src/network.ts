@@ -9,7 +9,7 @@ import {
   outboundPorts,
   type PortRange,
 } from './outbound-ports.ts'
-import { createMediaRetry, singleExit, RemoteHttpError, type RemoteGet } from './media-retry.ts'
+import { createMediaRetry, directFirst, singleExit, RemoteHttpError, type RemoteGet } from './media-retry.ts'
 import { outsideMedia } from './egress.ts'
 import { httpUrl } from './parse.ts'
 
@@ -88,11 +88,11 @@ async function resolvePublic(host: string): Promise<LookupAddress[]> {
   dnsCache.set(host, { until: Date.now() + 3000, result })
   return result
 }
-function createDispatcher(trustFakeIp: boolean, connections: number, ports?: PortRange) {
+function createDispatcher(trustFakeIp: boolean, connections: number, ports?: PortRange, timeout = 6500) {
   return new Agent({
     connections,
     connect: outboundConnect(ports, {
-      timeout: 6500,
+      timeout,
       lookup(host, options, cb) {
         const backup = process.env.TVHUB_FAKE_IP_DNS === 'alidns'
         const finish = (rows: LookupAddress[]) => {
@@ -128,10 +128,10 @@ export function useOfflineSource(source: RemoteGet) {
   if (process.env.TVHUB_OFFLINE !== '1') throw Error('模拟数据仅用于离线模式')
   offlineSource = source
 }
-function route(connections: number, ports?: PortRange): RemoteGet {
-  const dispatcher = createDispatcher(false, connections, ports)
+function route(connections: number, ports?: PortRange, timeout?: number): RemoteGet {
+  const dispatcher = createDispatcher(false, connections, ports, timeout)
   const tunnel =
-    process.env.TVHUB_TRUST_FAKE_IP === '1' ? createDispatcher(true, connections, ports) : undefined
+    process.env.TVHUB_TRUST_FAKE_IP === '1' ? createDispatcher(true, connections, ports, timeout) : undefined
   return async (url, signal, range) => {
     for (let i = 0; i < 5; i++) {
       const target = new URL(url)
@@ -162,9 +162,11 @@ function checked(get: RemoteGet): RemoteGet {
 }
 
 const retryMedia = createMediaRetry()
-export function remotePool(connections: number) {
-  if (!mediaPorts) return checked(singleExit(route(connections, outboundPorts)))
-  return checked(retryMedia(route(connections, mediaPorts.primary), route(connections, mediaPorts.fallback)))
+export function remotePool(connections: number, mode?: 'vod') {
+  const connect = (ports?: PortRange) => route(connections, ports, mode === 'vod' ? 12000 : undefined)
+  if (!mediaPorts) return checked(singleExit(connect(outboundPorts)))
+  const wrap = mode === 'vod' ? directFirst : retryMedia
+  return checked(wrap(connect(mediaPorts.primary), connect(mediaPorts.fallback)))
 }
 // 订阅、采集和海报不随播放切换出口。
 const general = route(6, outboundPorts)

@@ -7,7 +7,7 @@ import { Response } from 'undici'
 import express from 'express'
 import { openEgress, withMedia } from '../src/egress.ts'
 import type { ExitPage } from '../src/shared/egress.ts'
-import { createMediaRetry, RemoteHttpError, type RemoteGet } from '../src/media-retry.ts'
+import { directFirst, createMediaRetry, RemoteHttpError, type RemoteGet } from '../src/media-retry.ts'
 import { listenOnLoopback } from './helpers/listen.ts'
 
 const url = 'http://media.test/index.m3u8'
@@ -71,6 +71,14 @@ test('播放和下载按不同源端口重试完整跳转，保留 Range，订�
     '备用 /video.ts bytes=1-2',
     '备用 /video.ts bytes=1-2',
   ])
+  // 普通媒体池已记住备用出口。点播池仍从直连开始，不跨请求沿用代理。
+  const vod = remotePool(2, 'vod')
+  for (let i = 0; i < 2; i++) {
+    assert.equal(await (await vod(r.url, signal, range)).text(), 'ok')
+    assert.deepEqual(seen.splice(0), ['首选 /video.ts bytes=1-2', '备用 /video.ts bytes=1-2'])
+  }
+  await assert.rejects(vod('http://media.test/invalid', signal), /仅支持公网来源/)
+  assert.deepEqual(seen.splice(0), ['首选 /invalid '])
   await assert.rejects(openMedia('http://media.test/invalid', signal), /仅支持公网来源/)
   await assert.rejects(openRemote('http://media.test/subscription', signal), /HTTP 403/)
   assert.equal(seen.length, 2)
@@ -170,4 +178,97 @@ test('网络错误或拦截页只重试一次，普通客户端错误和 TLS 证
     await assert.rejects(get(url, signal))
     assert.equal(calls, [503, 408, 'ECONNRESET', 'html'].includes(status) ? 1 : 0)
   }
+})
+
+test('点播遇到慢直连时保留请求，代理失败不影响直连，下一次仍先直连', async () => {
+  const seen: string[] = []
+  let release!: () => void
+  const ready = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const get = directFirst(
+    async (_, input, range) => {
+      seen.push('直连 ' + range)
+      await ready
+      input.throwIfAborted()
+      return new Response('直连')
+    },
+    async (_, __, range) => {
+      seen.push('备用 ' + range)
+      release()
+      throw new RemoteHttpError(502)
+    },
+    10,
+  )
+  assert.equal(await (await get(url, signal, 'bytes=1-2')).text(), '直连')
+  await get(url, signal)
+  assert.deepEqual(seen, ['直连 bytes=1-2', '备用 bytes=1-2', '直连 undefined'])
+})
+
+test('点播代理胜出只取消未完成的直连，恢复后不沿用代理', async () => {
+  const inputs: AbortSignal[] = []
+  const get = directFirst(
+    async (_, input) => {
+      inputs.push(input)
+      if (inputs.length === 1) await delay(1000, undefined, { signal: input })
+      return new Response('直连')
+    },
+    async (_, input) => {
+      inputs.push(input)
+      return new Response('代理')
+    },
+    10,
+  )
+  assert.equal(await (await get(url, signal)).text(), '代理')
+  assert.deepEqual(
+    inputs.map((i) => i.aborted),
+    [true, false],
+  )
+  assert.equal(await (await get(url, signal)).text(), '直连')
+})
+
+test('点播只为可重试错误或拦截页启用备用，取消后不再尝试', async () => {
+  let calls = 0
+  const backup = async () => {
+    calls++
+    return new Response('备用')
+  }
+  for (const status of [403, 404, 416, 503, 'html', '证书']) {
+    const get = directFirst(async () => {
+      if (status === 'html') return new Response('错误', { headers: { 'content-type': 'text/html' } })
+      if (typeof status === 'string') throw Error('证书校验失败')
+      throw new RemoteHttpError(status)
+    }, backup)
+    if ([403, 503, 'html'].includes(status)) assert.equal(await (await get(url, signal)).text(), '备用')
+    else await assert.rejects(get(url, signal))
+  }
+  const cancel = new AbortController()
+  const pending = directFirst(
+    async (_, input) => {
+      await delay(1000, undefined, { signal: input })
+      return new Response()
+    },
+    backup,
+    10,
+  )(url, cancel.signal)
+  cancel.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  await delay(25)
+  assert.equal(calls, 3)
+})
+
+test('双出口并行时退出会同时取消两条请求', async () => {
+  const controller = new AbortController()
+  const pending: AbortSignal[] = []
+  const wait: RemoteGet = async (_, input) => {
+    pending.push(input)
+    if (pending.length === 2) controller.abort()
+    await delay(1000, undefined, { signal: input })
+    return new Response()
+  }
+  await assert.rejects(directFirst(wait, wait, 10)(url, controller.signal), { name: 'AbortError' })
+  assert.deepEqual(
+    pending.map((s) => s.aborted),
+    [true, true],
+  )
 })

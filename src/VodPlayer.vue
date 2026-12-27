@@ -18,6 +18,7 @@ import { choices, variant, defaultEpisode, type Choice } from './vod-selection'
 import { versionTags, compatible } from './quality'
 import { useNext } from './playback/use-next'
 import { useEpisodeSkip, type SkipSettings } from './playback/episode-skip'
+import { vodWaitMs, type WaitPhase } from './playback/vod-wait'
 import { recordProgress } from './playback/progress'
 import { read } from './vod-client'
 import { Settings2, Pin, Lock, Unlock, Smartphone } from '@lucide/vue'
@@ -310,15 +311,40 @@ async function start(
       ? '锁定的线路无法播放，请取消锁定或选择其他来源。'
       : '本集可匹配的线路均未能播放，请重试或选择其他集。'
   }
-  const timeout = (ms = alternates().length ? 7800 : 18000) => {
-    clearTimeout(watchdog)
-    watchdog = window.setTimeout(fail, ms)
+  let phase: WaitPhase = 'start'
+  let began = performance.now()
+  let lastProgress = began
+  const progress = () => {
+    lastProgress = performance.now()
   }
-  timeout()
+  const checkWait = () => {
+    if (!current() || failing) return
+    clearTimeout(watchdog)
+    const now = performance.now()
+    const backup = !alternates().length ? 'none' : standby ? 'ready' : 'possible'
+    const remaining = vodWaitMs(phase, now - began, now - lastProgress, backup, stalls.length >= 3)
+    if (!remaining) return void fail()
+    watchdog = window.setTimeout(checkWait, remaining)
+  }
+  const waitFor = (next: WaitPhase) => {
+    phase = next
+    began = lastProgress = performance.now()
+    checkWait()
+  }
+  checkWait()
+  // 原生 HLS 和 MP4 通过媒体元素报告进度。空转的 progress 事件不续期。
+  let bufferedEnd = 0
+  v.onprogress = () => {
+    if (!v.buffered.length) return
+    const end = v.buffered.end(v.buffered.length - 1)
+    if (end > bufferedEnd) progress()
+    bufferedEnd = end
+  }
   v.onerror = () => void fail()
   let positioning = false
   v.onloadedmetadata = () => {
     if (!current() || failing) return
+    progress()
     if (fallback && expectedDuration && !compatible(undefined, undefined, expectedDuration, v.duration)) {
       void fail()
       return
@@ -352,14 +378,11 @@ async function start(
   }
   v.onwaiting = () => {
     if (!current() || v.paused || waitingSince || failing || !canSave) return
-    if (v.seeking) {
-      timeout()
-      return
-    }
+    if (v.seeking) return
     waitingSince = Date.now()
     const at = waitingSince
     cancelNext()
-    timeout()
+    waitFor('stall')
     stallTimer = window.setTimeout(async () => {
       if (!current() || waitingSince !== at || v.paused || v.seeking) return
       tune?.(speed.value, buffering.value, true)
@@ -370,7 +393,7 @@ async function start(
       if (!current() || waitingSince !== at || !other || failing || v.paused) return
       if (other.episode.local || tests.value[other.path]?.ok) {
         standby = other
-        timeout(Math.max(300, (stalls.length >= 3 ? 2500 : 5000) - (Date.now() - at)))
+        checkWait()
       }
     }, 1400)
   }
@@ -380,12 +403,12 @@ async function start(
     if (!positioning) skip.seek(v.currentTime, v.duration)
     resetWait()
     cancelNext()
-    if (!v.paused) timeout()
+    if (canSave && !v.paused) waitFor('seek')
   }
   v.onseeked = () => {
     if (current()) {
       positioning = false
-      if (v.readyState >= 3 || v.paused) clearTimeout(watchdog)
+      if (canSave && (v.readyState >= 3 || v.paused)) clearTimeout(watchdog)
       remember()
     }
   }
@@ -437,12 +460,28 @@ async function start(
       maxMaxBufferLength: 75,
       backBufferLength: 30,
     }))
+    // 只修改当前实例，让清单、密钥和分片等到服务端双出口的结果。
+    for (const policy of [
+      engine.config.manifestLoadPolicy,
+      engine.config.playlistLoadPolicy,
+      engine.config.keyLoadPolicy,
+      engine.config.fragLoadPolicy,
+    ]) {
+      policy.default.maxTimeToFirstByteMs = 23000
+      policy.default.maxLoadTimeMs = Math.max(32000, policy.default.maxLoadTimeMs)
+    }
+    engine.on(Hls.Events.LEVEL_LOADED, progress)
+    engine.on(Hls.Events.KEY_LOADED, progress)
+    engine.on(Hls.Events.FRAG_LOADED, progress)
     tune = bufferVod(engine, location.origin, buffering.value)
     tune(speed.value)
     engine.on(Hls.Events.ERROR, (_, e) => {
       if (e.fatal) fail()
     })
-    engine.on(Hls.Events.MANIFEST_PARSED, () => void play())
+    engine.on(Hls.Events.MANIFEST_PARSED, () => {
+      progress()
+      void play()
+    })
     engine.loadSource(mediaPath)
     engine.attachMedia(v)
   } else {
