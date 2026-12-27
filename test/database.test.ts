@@ -52,11 +52,14 @@ test('旧片库补字段并保留已有数据，再启动不恢复已移除的�
   )
   old.close()
   const first = openDatabase(path)
+  first.prepare('INSERT INTO phone_settings(id,hours) VALUES(1,72)').run()
   const url = first.prepare('SELECT address FROM sources WHERE kind=?').get('list')!.address
   first.prepare('DELETE FROM sources WHERE address=?').run(url)
   first.close()
   const next = openDatabase(path)
   try {
+    assert.equal(next.prepare('SELECT hours FROM phone_settings WHERE id=1').get()?.hours, 72)
+    assert.equal(next.prepare('SELECT count(*) n FROM phone_ready').get()?.n, 0)
     assert.equal(next.prepare('SELECT failures FROM streams WHERE id=1').get()?.failures, 0)
     assert.equal(next.prepare('SELECT * FROM sources WHERE address=?').get(url), undefined)
     assert.equal(next.prepare('PRAGMA quick_check').get()?.quick_check, 'ok')

@@ -17,6 +17,12 @@ const problem = ref('')
 const offline = ref(false)
 const ready = computed(() => entries.value.filter((j) => j.state === 'ready').length)
 const pending = computed(() => entries.value.some((j) => j.state !== 'failed' && j.state !== 'ready'))
+const retention = computed(() => entries.value.find((j) => j.retentionHours)?.retentionHours)
+function timeLeft(minutes: number) {
+  if (minutes < 60) return minutes + ' 分钟'
+  const rest = minutes % 60
+  return Math.floor(minutes / 60) + ' 小时' + (rest ? ' ' + rest + ' 分钟' : '')
+}
 const episodes = computed(() => source.value?.line.episodes || [])
 const existing = computed(
   () =>
@@ -34,7 +40,9 @@ function description(job: PhoneEntry) {
   if (job.transferring) return '正在传输，请在浏览器中查看下载进度'
   if (job.state === 'failed') return job.error || '准备失败，请重试'
   if (job.state === 'queued') return job.waitingForSpace ? '排队中 · 等待临时空间' : '排队中'
-  if (job.state === 'merging') return '正在合并并校验 MP4'
+  if (job.state === 'merging') return job.mode === 'mp4' ? '正在校验 MP4' : '正在合并并校验 MP4'
+  if (job.state === 'preparing' && job.mode === 'mp4')
+    return job.bytes ? '服务器已下载 ' + size(job.bytes) : '服务器正在下载 MP4'
   if (job.state === 'preparing')
     return job.total
       ? '服务器已下载 ' + job.done + ' / ' + job.total + ' 个分片 · ' + size(job.bytes)
@@ -202,7 +210,7 @@ onBeforeUnmount(() => {
               <strong>{{ job.title }}</strong>
               <p class="sub">
                 {{ job.line
-                }}<template v-if="job.minutesLeft"> · 约 {{ job.minutesLeft }} 分钟后过期</template>
+                }}<template v-if="job.minutesLeft"> · 约 {{ timeLeft(job.minutesLeft) }}后过期</template>
               </p>
               <p
                 role="status"
@@ -256,16 +264,16 @@ onBeforeUnmount(() => {
             重试
           </button>
           <p v-if="entries.some((j) => j.waitingForSpace)" class="hint highlight">
-            临时空间已满。请先保存已就绪的视频，等浏览器下载完成后移除，后续分集会自动开始。
+            服务器磁盘空间不足。可先保存已就绪的视频，等浏览器下载完成后移除。空间恢复后会自动继续。
           </p>
           <p v-if="pending" class="hint">
-            收起窗口或切换影片后，服务器会继续准备。点页面顶部的下载图标查看进度。
+            关掉网页后，电脑会继续下载。请保持电脑开机并运行 TVHub。回来后点顶部下载图标查看进度。
           </p>
           <p v-if="ready" class="hint">
             逐集点“保存 MP4”，等浏览器下载完成后再移除任务或离开家庭
             Wi-Fi。若打开播放器，请从分享菜单选择“存储到文件”。
           </p>
-          <p v-if="pending" class="hint">临时任务空闲约 15 分钟后过期。</p>
+          <p v-if="retention" class="hint">每集准备好后保留 {{ retention }} 小时，到期后自动清理。</p>
         </template>
       </div>
     </dialog>

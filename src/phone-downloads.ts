@@ -1,15 +1,23 @@
 import express, { type Express, type Request } from 'express'
-import { randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, statfsSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { phoneAttachment, streamPhoneMp4 } from './phone-stream.ts'
 import { downloadOptions, type MediaItem } from './download-catalog.ts'
-import { safeName } from './download-files.ts'
+import { reservedSpace, safeName } from './download-files.ts'
 import { downloadMedia, type FetchMedia } from './download-media.ts'
 import { remotePool } from './network.ts'
 import { phoneLimit, type PhoneDownload, type PhoneEntry } from './shared/phone.ts'
+import {
+  folderPattern,
+  marker,
+  phoneRetentionHours,
+  storeReady,
+  forgetReady,
+  restoreReady,
+} from './phone-retention.ts'
 import type { VideoCache } from './video-cache.ts'
 
 type Preparation = {
@@ -24,6 +32,7 @@ type Preparation = {
 type Ticket = {
   owner: string
   device?: string
+  record?: number
   error?: string
   expires: number
   item: MediaItem
@@ -38,9 +47,21 @@ type Options = {
   prepare?: typeof downloadMedia
   directory?: string
   now?: () => number
+  hasSpace?: (directory: string) => boolean
 }
 const directPool = remotePool(4)
-const idle = 15 * 60_000
+const hour = 3600000
+function availableSpace(dir: string) {
+  const disk = statfsSync(dir)
+  return disk.bavail * disk.bsize > reservedSpace
+}
+function filename(item: MediaItem) {
+  return (safeName(item.name, 55) + ' - ' + safeName(item.label, 25) + '.mp4').replace(
+    /[\uD800-\uDFFF]/gu,
+    '_',
+  )
+}
+
 function message(error: unknown) {
   const text = error instanceof Error ? error.message : ''
   if (/加密|受保护/.test(text)) return '此视频已加密或受保护，不能保存'
@@ -56,26 +77,86 @@ export function installPhoneDownloads(
   app: Express,
   db: DatabaseSync,
   saved: (item: MediaItem) => string | undefined,
-  { cache, get, prepare = downloadMedia, directory = 'data/phone-temp', now = Date.now }: Options = {},
+  {
+    cache,
+    get,
+    prepare = downloadMedia,
+    directory = 'data/phone-temp',
+    now = Date.now,
+    hasSpace = availableSpace,
+  }: Options = {},
 ) {
   const api = express.Router()
   const tickets = new Map<string, Ticket>()
   const tasks = new Map<string, Preparation>()
   let running = 0
+  let waitingForSpace = false
   let closed = false
   const root = resolve(directory)
   const discard = (dir: string) =>
     rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() =>
       console.warn('手机临时文件将于下次启动清理'),
     )
-  // A pre-existing directory may contain unrelated user files. Only reclaim marked jobs.
-  const marker = '.tvhub-phone'
+  function retain(ticket: Ticket, hours = phoneRetentionHours(db)) {
+    if (ticket.record) return
+    ticket.expires = now() + hours * hour
+    if (!ticket.device) return
+    try {
+      ticket.record = storeReady(db, {
+        owner: ticket.owner,
+        device: ticket.device,
+        item: ticket.item,
+        mode: ticket.mode,
+        expires: ticket.expires,
+        dir: ticket.task?.dir,
+        bytes: ticket.task?.progress.bytes ?? 0,
+      })
+    } catch {
+      console.warn('未能记录已就绪的手机下载，重启后需要重新添加')
+    }
+  }
+  function preparation(key: string, dir: string, bytes?: number): Preparation {
+    return {
+      key,
+      dir,
+      output: join(dir, 'video.mp4'),
+      abort: new AbortController(),
+      users: 0,
+      progress: { state: bytes === undefined ? 'preparing' : 'ready', done: 0, total: 0, bytes: bytes ?? 0 },
+      result: Promise.resolve(),
+    }
+  }
   try {
+    const keep = new Set<string>()
+    for (const job of restoreReady(db, root, now(), saved)) {
+      const { id, item, mode, expires, owner, device, dir, bytes } = job
+      let task: Preparation | undefined
+      if (dir) {
+        const key = item.fingerprint
+        task = tasks.get(key) ?? preparation(key, dir, bytes)
+        tasks.set(key, task)
+        task.users++
+        keep.add(dir)
+      }
+      tickets.set(randomUUID(), {
+        record: id,
+        item,
+        mode,
+        expires,
+        owner,
+        device,
+        task,
+        name: filename(item),
+        readers: 0,
+      })
+    }
+    // 只回收带标记且不再被已就绪任务使用的目录。
     if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) {
       for (const dir of readdirSync(root, { withFileTypes: true })) {
-        if (!dir.isDirectory() || !/^merge-[a-zA-Z0-9]{6}$/.test(dir.name)) continue
+        if (!dir.isDirectory() || !folderPattern.test(dir.name)) continue
         const path = join(root, dir.name)
-        if (lstatSync(join(path, marker), { throwIfNoEntry: false })?.isFile()) void discard(path)
+        if (!keep.has(path) && lstatSync(join(path, marker), { throwIfNoEntry: false })?.isFile())
+          void discard(path)
       }
     }
   } catch {
@@ -86,6 +167,7 @@ export function installPhoneDownloads(
 
     mkdirSync(root, { recursive: true })
     if (!lstatSync(root).isDirectory()) throw Error('临时文件夹无效')
+    if (!hasSpace(root)) return
     const dir = mkdtempSync(join(root, 'merge-'))
     try {
       writeFileSync(join(dir, marker), '', { flag: 'wx' })
@@ -94,15 +176,7 @@ export function installPhoneDownloads(
       throw error
     }
     const id = 'phone-' + randomUUID()
-    const task: Preparation = {
-      key,
-      dir,
-      output: join(dir, 'video.mp4'),
-      abort: new AbortController(),
-      users: 0,
-      progress: { state: 'preparing', done: 0, total: 0, bytes: 0 },
-      result: Promise.resolve(),
-    }
+    const task = preparation(key, dir)
     tasks.set(key, task)
     running++
     const signal = AbortSignal.any([task.abort.signal, AbortSignal.timeout(2 * 60 * 60_000)])
@@ -132,7 +206,12 @@ export function installPhoneDownloads(
         cache?.unpublish(id)
         running--
         if (!closed) {
-          for (const ticket of tickets.values()) if (ticket.task === task) ticket.expires = now() + idle
+          const hours = phoneRetentionHours(db)
+          for (const ticket of tickets.values()) {
+            if (ticket.task !== task) continue
+            if (task.progress.state === 'ready') retain(ticket, hours)
+            else ticket.expires = now() + hours * hour
+          }
           sweep()
         }
       })
@@ -141,6 +220,13 @@ export function installPhoneDownloads(
 
   function release(token: string, ticket: Ticket) {
     tickets.delete(token)
+    if (ticket.record) {
+      try {
+        forgetReady(db, ticket.record)
+      } catch {
+        console.warn('未能清除手机下载记录，将在重启后重新检查')
+      }
+    }
     const task = ticket.task
     if (!task || --task.users > 0) return
     if (tasks.get(task.key) === task) tasks.delete(task.key)
@@ -148,17 +234,19 @@ export function installPhoneDownloads(
     void task.result.then(() => discard(task.dir))
   }
   function queued(ticket: Ticket) {
-    return ticket.mode === 'merge' && !ticket.task && !ticket.error
+    return (ticket.mode === 'merge' || ticket.mode === 'mp4') && !ticket.task && !ticket.error
   }
   // Map 保持加入顺序。等待中的任务不创建目录，也不占用准备名额。
   function sweep() {
     for (const [token, ticket] of tickets)
-      if (!ticket.readers && ticket.expires <= now()) release(token, ticket)
+      if (!ticket.readers && ticket.expires <= now() && !preparing(ticket) && !queued(ticket))
+        release(token, ticket)
+    waitingForSpace = false
     for (const ticket of tickets.values()) {
       if (!queued(ticket)) continue
       const { item } = ticket
       const shared = tasks.get(item.fingerprint)
-      if (!shared && (running >= 2 || tasks.size >= 4)) continue
+      if (!shared && (running >= 2 || waitingForSpace)) continue
       try {
         if (downloadOptions(db, item.film).get(item.path)?.fingerprint !== item.fingerprint) {
           ticket.error = '该线路已失效，请刷新片目'
@@ -168,9 +256,13 @@ export function installPhoneDownloads(
           ticket.mode = 'saved'
         } else {
           ticket.task = shared ?? merge(item)
+          if (!ticket.task) {
+            waitingForSpace = true
+            continue
+          }
           ticket.task.users++
         }
-        ticket.expires = now() + idle
+        if (!preparing(ticket)) retain(ticket)
       } catch {
         ticket.error = '无法准备临时文件，请重试'
       }
@@ -181,13 +273,11 @@ export function installPhoneDownloads(
     sweep()
     const ticket = tickets.get(String(req.params.token))
     if (!ticket || ticket.owner !== req.socket.remoteAddress) return
-    if (!file && ticket.device && ticket.device !== req.get('X-TVHub-Phone')) return
-    touch(ticket)
+    if (!file && ticket.device && ticket.device !== browser(req)) return
     return ticket
   }
-  function touch(ticket: Ticket) {
-    if (queued(ticket) || (ticket.task && ['preparing', 'merging'].includes(ticket.task.progress.state)))
-      ticket.expires = now() + idle
+  function preparing(ticket: Ticket) {
+    return ticket.task && ['preparing', 'merging'].includes(ticket.task.progress.state)
   }
   function status(token: string, ticket: Ticket): PhoneDownload {
     return {
@@ -202,7 +292,7 @@ export function installPhoneDownloads(
       ...ticket.task?.progress,
     }
   }
-  function entry(token: string, ticket: Ticket): PhoneEntry {
+  function entry(token: string, ticket: Ticket, hours: number): PhoneEntry {
     const { item } = ticket
     const info = status(token, ticket)
     return {
@@ -211,15 +301,16 @@ export function installPhoneDownloads(
       part: item.path.slice('/media/'.length),
       title: item.name + ' · ' + item.label,
       line: item.code,
-      waitingForSpace: (queued(ticket) && tasks.size >= 4) || undefined,
+      waitingForSpace: (queued(ticket) && waitingForSpace) || undefined,
       transferring: ticket.readers > 0 || undefined,
+      retentionHours: queued(ticket) || preparing(ticket) ? hours : undefined,
       minutesLeft:
         info.state === 'ready' && !ticket.readers ? Math.ceil((ticket.expires - now()) / 60000) : undefined,
     }
   }
   function browser(req: Request) {
     const id = req.get('X-TVHub-Phone')
-    return id && /^[a-f0-9]{32}$/.test(id) ? id : undefined
+    return id && /^[a-f0-9]{32}$/.test(id) ? createHash('sha256').update(id).digest('hex') : undefined
   }
   app.use('/api/phone-downloads', api)
   api.use(
@@ -239,10 +330,10 @@ export function installPhoneDownloads(
     if (!device) return res.sendStatus(403)
     sweep()
     const own: PhoneEntry[] = []
+    const hours = phoneRetentionHours(db)
     for (const [token, ticket] of tickets) {
       if (ticket.owner !== req.socket.remoteAddress || device !== ticket.device) continue
-      touch(ticket)
-      own.push(entry(token, ticket))
+      own.push(entry(token, ticket, hours))
     }
     res.json(own)
   })
@@ -266,6 +357,7 @@ export function installPhoneDownloads(
     const owner = req.socket.remoteAddress!
     const own = [...tickets].filter(([, ticket]) => ticket.owner === owner)
     const options = downloadOptions(db, film)
+    const hours = phoneRetentionHours(db)
     const selected = new Map<string, Ticket>()
     const replaced = new Map<string, Ticket>()
     for (const path of new Set<string>(requested)) {
@@ -282,12 +374,18 @@ export function installPhoneDownloads(
         if (ticket.readers) return res.status(409).json({ error: '文件正在传输，请稍后再试' })
         replaced.set(token, ticket)
       }
-      const mode = saved(item) ? 'saved' : path.endsWith('.mp4') ? 'direct' : 'merge'
-      const name = (safeName(item.name, 55) + ' - ' + safeName(item.label, 25) + '.mp4').replace(
-        /[\uD800-\uDFFF]/gu,
-        '_',
-      )
-      selected.set(randomUUID(), { owner, device, expires: now() + idle, item, name, mode, readers: 0 })
+      // 下载中心先在电脑备好整集。旧版无浏览器标识的 MP4 请求仍按需转发。
+      const mode = saved(item) ? 'saved' : path.endsWith('.mp4') ? (device ? 'mp4' : 'direct') : 'merge'
+      const name = filename(item)
+      selected.set(randomUUID(), {
+        owner,
+        device,
+        expires: now() + hours * hour,
+        item,
+        name,
+        mode,
+        readers: 0,
+      })
     }
     const added = [...selected.keys()].filter((token) => !tickets.has(token)).length - replaced.size
     if (tickets.size + added > 128) return res.status(429).json({ error: '服务器任务已满，请稍后重试' })
@@ -296,10 +394,14 @@ export function installPhoneDownloads(
         .status(429)
         .json({ error: '同一网络地址最多保留 ' + phoneLimit + ' 集，请先移除已保存的任务' })
     for (const [token, ticket] of replaced) release(token, ticket)
-    for (const [token, ticket] of selected) tickets.set(token, ticket)
+    for (const [token, ticket] of selected) {
+      if (tickets.has(token)) continue
+      tickets.set(token, ticket)
+      if (!queued(ticket)) retain(ticket, hours)
+    }
     sweep()
     const result = [...selected].map(([token, ticket]) =>
-      device ? entry(token, ticket) : status(token, ticket),
+      device ? entry(token, ticket, hours) : status(token, ticket),
     )
     res
       .status(result.some((t) => t.state === 'preparing' || t.state === 'queued') ? 202 : 200)
@@ -332,7 +434,7 @@ export function installPhoneDownloads(
     ticket.readers++
     res.on('close', () => {
       ticket.readers--
-      ticket.expires = now() + idle
+      if (!closed && ticket.expires <= now()) sweep()
     })
     if (file) {
       res.set('Content-Disposition', phoneAttachment(name))
@@ -355,6 +457,6 @@ export function installPhoneDownloads(
   return () => {
     closed = true
     clearInterval(timer)
-    for (const [token, ticket] of tickets) release(token, ticket)
+    for (const [token, ticket] of tickets) if (!ticket.record) release(token, ticket)
   }
 }

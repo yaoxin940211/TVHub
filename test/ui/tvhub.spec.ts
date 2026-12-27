@@ -102,6 +102,47 @@ test('管理员登录和退出只使用当前临时实例', async ({ page, previ
   await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible()
 })
 
+test('只有管理员可修改手机下载保留时间，保存后刷新生效且不缩短已有任务', async ({ page, preview }) => {
+  const endpoint = '/api/admin/phone-retention'
+  const headers = { 'X-TVHub': '1' }
+  const post = (hours: unknown, extra: Record<string, string> = headers) =>
+    page.request.post(endpoint, { headers: extra, data: { hours } })
+  expect((await post(12)).status()).toBe(401)
+  const start = async (title: string) => {
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="' + title + '"]').getAttribute('href')
+    await page.goto(href!)
+    await page.getByRole('button', { name: '下载到手机', exact: true }).click()
+  }
+  const jobs = page.getByRole('dialog', { name: '手机下载中心' }).getByRole('listitem')
+  await start('星海列车')
+  await expect(jobs).toContainText('48 小时后过期')
+  await page.goto('/admin')
+  const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  const settings = page.getByRole('button', { name: '缓存设置' })
+  await settings.click()
+  const field = page.getByLabel('视频保留时间（小时）')
+  await expect(field).toHaveValue('48')
+  expect((await post(12, {})).status()).toBe(403)
+  expect((await post(12, { ...headers, Origin: 'https://example.org' })).status()).toBe(403)
+  for (const bad of [0, -1, 1.5, 721, '48', null]) expect((await post(bad)).status()).toBe(400)
+  expect((await (await page.request.get('/api/admin')).json()).phoneRetentionHours).toBe(48)
+  await field.fill('12')
+  await page.getByRole('button', { name: '保存时间' }).click()
+  await expect(page.getByRole('status')).toContainText('保留 12 小时')
+  await page.reload()
+  await settings.click()
+  await expect(field).toHaveValue('12')
+  await start('远山与河流')
+  await expect(jobs.filter({ hasText: '远山与河流' })).toContainText('12 小时后过期')
+  await expect(jobs.filter({ hasText: '星海列车' })).toContainText('48 小时后过期')
+  expect((await post(48)).ok()).toBeTruthy()
+})
+
 test('下载队列按状态筛选并打开本地播放', async ({ page }) => {
   await page.goto('/vod?downloads=1')
   await expect(page.locator('.job')).toHaveCount(3)
@@ -226,7 +267,7 @@ test.describe('触屏下载', () => {
   })
 
   for (const [title, mode] of [
-    ['星海列车', 'direct'],
+    ['星海列车', 'mp4'],
     ['远山与河流', 'merge'],
     ['暮色飞船', 'saved'],
   ]) {
