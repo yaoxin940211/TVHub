@@ -22,6 +22,9 @@ test('播放和下载按不同源端口重试完整跳转，保留 Range，订�
     const port = req.socket.remotePort!
     const route = port >= split && port <= end ? '备用' : port >= first && port < split ? '首选' : '普通'
     seen.push([route, req.url, req.headers.range].join(' '))
+    if (req.url === '/live.m3u8')
+      return res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\nhttp://cdn.test/sub.m3u8')
+    if (req.url === '/sub.m3u8') return res.end('#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nvideo.ts')
     if (req.url === '/index.m3u8') res.writeHead(302, { location: 'http://cdn.test/video.ts' })
     else if (req.url === '/invalid') res.writeHead(302, { location: 'http://127.0.0.1/private' })
     else if (req.url === '/subscription' || route !== '备用') res.writeHead(403)
@@ -71,7 +74,12 @@ test('播放和下载按不同源端口重试完整跳转，保留 Range，订�
     '备用 /video.ts bytes=1-2',
     '备用 /video.ts bytes=1-2',
   ])
-  // 普通媒体池已记住备用出口。点播池仍从直连开始，不跨请求沿用代理。
+  // 普通媒体池已记住备用出口。国内检测在跳转后也只用直连，点播仍先直连。
+  const { probe } = await import('../src/media.ts')
+  await assert.rejects(probe(url, true), /HTTP 403/)
+  assert.deepEqual(seen.splice(0), ['首选 /index.m3u8 ', '首选 /video.ts '])
+  await assert.rejects(probe('http://media.test/live.m3u8', true), /HTTP 403/)
+  assert.deepEqual(seen.splice(0), ['首选 /live.m3u8 ', '首选 /sub.m3u8 ', '首选 /video.ts '])
   const vod = remotePool(2, 'vod')
   for (let i = 0; i < 2; i++) {
     assert.equal(await (await vod(r.url, signal, range)).text(), 'ok')
@@ -106,6 +114,32 @@ test('播放和下载按不同源端口重试完整跳转，保留 Range，订�
   assert.equal(data.rows.find((r) => r.kind === '电脑下载')?.reason, '沿用备用 · HTTP 403')
   assert.equal(data.rows.find((r) => r.route === 'primary')?.error, 'HTTP 403')
   assert.doesNotMatch(JSON.stringify(data), /media\.test|cdn\.test/)
+})
+
+test('国内线路检测遇到超时、拒绝或拦截页只走直连，不读写播放的备用偏好', async () => {
+  const retry = createMediaRetry(25)
+  const calls: string[] = []
+  const primary: RemoteGet = async (url, signal) => {
+    calls.push('直连')
+    if (url.endsWith('slow')) await delay(2000, undefined, { signal })
+    if (url.endsWith('html')) return new Response('拒绝', { headers: { 'Content-Type': 'text/html' } })
+    if (url.endsWith('ok')) return new Response('ok')
+    throw new RemoteHttpError(403)
+  }
+  const fallback = async () => {
+    calls.push('代理')
+    return new Response('ok')
+  }
+  const normal = retry(primary, fallback)
+  const domestic = retry(primary, fallback, true)
+  await normal(url, signal)
+  assert.deepEqual(calls.splice(0), ['直连', '代理'])
+  await assert.rejects(domestic(url + '/slow', signal), { name: 'AbortError' })
+  await assert.rejects(domestic(url, signal), /HTTP 403/)
+  await assert.rejects(domestic(url + '/html', signal), /返回网页/)
+  await domestic(url + '/ok', signal)
+  await normal(url, signal)
+  assert.deepEqual(calls, ['直连', '直连', '直连', '直连', '代理'])
 })
 
 test('备用出口可切回首选，站点偏好按来源隔离且五分钟到期', async () => {

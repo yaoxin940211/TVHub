@@ -1,5 +1,5 @@
 import type { Line } from './shared/live.ts'
-import { recheckDelay, cleanChannel, mergeSchedule } from './health.ts'
+import { recheckDelay, cleanChannel, domesticChannel, mergeSchedule } from './health.ts'
 import { history, pressure, logEvent, syncResult, bytes as countBytes } from './runtime.ts'
 import { openDatabase, insertSource } from './database.ts'
 import { needsHistory, type SyncProgress } from './vod.ts'
@@ -123,11 +123,12 @@ export function syncAll(force = false, kind?: 'vod' | 'live', keyword = '') {
 const active =
   ' FROM live_streams s JOIN entries e ON e.stream=s.id JOIN sources o ON o.id=e.source WHERE o.enabled=1 '
 export function resolveLiveInfo(id: number) {
-  const row = db.prepare('SELECT s.url,e.name,o.title' + active + ' AND s.id=?').get(id)
+  const row = db.prepare('SELECT s.url,e.name,e.category,o.title' + active + ' AND s.id=?').get(id)
   if (row)
     return {
       url: String(row.url),
       name: String(row.name),
+      category: String(row.category),
       line: String(row.title) + ' #' + id,
       id,
       mode: '直播',
@@ -188,7 +189,7 @@ async function run(stream: NonNullable<ReturnType<typeof resolveLiveInfo>>, free
   const { id, url, name, line } = stream
   try {
     const info = { kind: '线路检测' as const, name, line }
-    const r = await withMedia(info, () => probe(url))
+    const r = await withMedia(info, () => probe(url, domesticChannel(stream)))
     running.delete(id)
     freeHost?.()
     freeHost = undefined
