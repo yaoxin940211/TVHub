@@ -1,16 +1,39 @@
 import { lookup, type LookupAddress } from 'node:dns'
-import { isIPv4 } from 'node:net'
+import { isIP, isIPv4 } from 'node:net'
 import { Agent, fetch } from 'undici'
 import ipaddr from 'ipaddr.js'
 import { httpUrl } from './parse.ts'
 
+export function createIpBlocklist(extra = '') {
+  const ips = new Set(['139.213.240.6'])
+  for (const value of extra.split(',')) {
+    const ip = value.trim()
+    if (!ip) continue
+    if (!isIP(ip) || ip.includes('%')) throw Error('TVHUB_BLOCKED_IPS 仅支持用逗号分隔的 IP 地址')
+    ips.add(ipaddr.process(ip).toString())
+  }
+  return ips
+}
+
+const blockedIps = createIpBlocklist(process.env.TVHUB_BLOCKED_IPS)
+// 与 httpUrl 入库时的 URL 规范化一致，包括 IPv4 映射地址。
+export const blockedHosts: ReadonlySet<string> = new Set(
+  [...blockedIps].flatMap((ip) =>
+    isIPv4(ip)
+      ? [ip, new URL('http://[::ffff:' + ip + ']').hostname]
+      : [new URL('http://[' + ip + ']').hostname],
+  ),
+)
 export function publicIp(ip: string) {
-  return ipaddr.process(ip).range() === 'unicast'
+  const address = ipaddr.process(ip)
+  return address.range() === 'unicast' && !blockedIps.has(address.toString())
 }
 export function checkUrl(input: string, base?: string) {
   const url = httpUrl(input, base)
   if (!url) throw Error('无效的 HTTP 地址')
-  const host = new URL(url).hostname.replace(/^\[|\]$/g, '')
+  const { hostname } = new URL(url)
+  if (blockedHosts.has(hostname)) throw Error('目标地址已被 IP 黑名单屏蔽')
+  const host = hostname.replace(/^\[|\]$/g, '')
   if (/^(?:.*\.)?localhost\.?$/i.test(host) || (ipaddr.isValid(host) && !publicIp(host)))
     throw Error('仅支持公网来源')
   return url
@@ -18,7 +41,7 @@ export function checkUrl(input: string, base?: string) {
 // Only trust synthetic DNS answers behind an explicitly configured local tunnel.
 // Literal IP URLs still go through checkUrl, and TLS verifies the original hostname.
 export function allowedDnsAddress(ip: string, trustFakeIp: boolean) {
-  return publicIp(ip) || (trustFakeIp && ip.startsWith('198.18.'))
+  return publicIp(ip) || (trustFakeIp && ip.startsWith('198.18.') && !blockedIps.has(ip))
 }
 type Answer = { type: number; data: string; TTL: number }
 export function publicAnswers(records: Answer[]) {
