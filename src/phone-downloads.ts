@@ -12,6 +12,7 @@ import { downloadOptions, type MediaItem } from './download-catalog.ts'
 import { reservedSpace, safeName } from './download-files.ts'
 import { downloadMedia, type FetchMedia } from './download-media.ts'
 import { remotePool } from './network.ts'
+import { withMedia } from './egress.ts'
 import { isPhonePlayback, phoneLimit, type PhoneDownload, type PhoneEntry } from './shared/phone.ts'
 import {
   folderPattern,
@@ -24,6 +25,12 @@ import {
 } from './phone-retention.ts'
 import type { VideoCache } from './video-cache.ts'
 
+function phoneMedia<T>(item: MediaItem, fn: () => T) {
+  return withMedia(
+    { kind: '手机下载', name: item.name + ' · ' + item.label, line: '#' + item.source + ' · ' + item.code },
+    fn,
+  )
+}
 type Preparation = {
   playback: PhonePlayback
   key: string
@@ -188,16 +195,18 @@ export function installPhoneDownloads(
     const signal = AbortSignal.any([task.abort.signal, AbortSignal.timeout(2 * 60 * 60_000)])
     task.result = Promise.resolve()
       .then(() =>
-        prepare(
-          item.url,
-          join(dir, 'parts'),
-          task.output,
-          signal,
-          ({ done, total, bytes, merging }) => {
-            task.progress = { done, total, bytes, state: merging ? 'merging' : 'preparing' }
-          },
-          get,
-          { id, cache, verify: true },
+        phoneMedia(item, () =>
+          prepare(
+            item.url,
+            join(dir, 'parts'),
+            task.output,
+            signal,
+            ({ done, total, bytes, merging }) => {
+              task.progress = { done, total, bytes, state: merging ? 'merging' : 'preparing' }
+            },
+            get,
+            { id, cache, verify: true },
+          ),
         ),
       )
       .then((bytes) => {
@@ -458,7 +467,9 @@ export function installPhoneDownloads(
       })
       return
     }
-    await streamPhoneMp4(req, res, item.url, name, get ?? directPool, 'phone-' + req.params.token)
+    await phoneMedia(item, () =>
+      streamPhoneMp4(req, res, item.url, name, get ?? directPool, 'phone-' + req.params.token),
+    )
   })
   // Keep parser failures and internal exceptions out of browser responses, including file paths.
   const errors: express.ErrorRequestHandler = (error, _req, res, next) => {

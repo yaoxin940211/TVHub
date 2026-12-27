@@ -8,6 +8,7 @@ import type { installDownloads } from './downloads.ts'
 import type { VideoCache } from './video-cache.ts'
 import { runtimeSnapshot, redact, history, logEvent } from './runtime.ts'
 import { measure } from './measure.ts'
+import { withMedia } from './egress.ts'
 import { reason } from './network.ts'
 import type { Health } from './quality.ts'
 import type { Route } from './vod.ts'
@@ -128,19 +129,19 @@ async function diagnostic() {
   return checks
 }
 function testUrl(id: number) {
-  const s = db.prepare('SELECT kind FROM sources WHERE enabled=1 AND id=?').get(id)
+  const s = db.prepare('SELECT kind,title FROM sources WHERE enabled=1 AND id=?').get(id)
   if (!s || s.kind === 'epg') return
   if (s.kind === 'vod') {
-    const row = db.prepare('SELECT routes FROM vod WHERE source=? LIMIT 1').get(id)
+    const row = db.prepare('SELECT routes,name FROM vod WHERE source=? LIMIT 1').get(id)
     const url = row && (JSON.parse(String(row.routes)) as Route[])[0]?.episodes[0]?.url
-    if (url) return { url, live: false }
+    if (url) return { url, live: false, name: String(row.name), line: String(s.title) }
   } else {
     const row = db
       .prepare(
-        "SELECT s.url FROM live_streams s JOIN entries e ON s.id=e.stream WHERE e.source=? ORDER BY s.error='' DESC,s.checked DESC LIMIT 1",
+        "SELECT s.url,e.name FROM live_streams s JOIN entries e ON s.id=e.stream WHERE e.source=? ORDER BY s.error='' DESC,s.checked DESC LIMIT 1",
       )
       .get(id)
-    if (row) return { url: String(row.url), live: true }
+    if (row) return { url: String(row.url), live: true, name: String(row.name), line: String(s.title) }
   }
 }
 export function installMonitor(
@@ -235,10 +236,13 @@ export function installMonitor(
     res.once('close', () => controller.abort())
     testing = true
     try {
-      const result = await measure(
-        item.url,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
-        { cache, live: item.live, deep: true, force: true },
+      const result = await withMedia({ kind: '测速', name: item.name, line: item.line }, () =>
+        measure(item.url, AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]), {
+          cache,
+          live: item.live,
+          deep: true,
+          force: true,
+        }),
       )
       if (result.error) result.error = redact(result.error)
       res.json(result)

@@ -9,7 +9,8 @@ import {
   outboundPorts,
   type PortRange,
 } from './outbound-ports.ts'
-import { createMediaRetry, RemoteHttpError, type RemoteGet } from './media-retry.ts'
+import { createMediaRetry, singleExit, RemoteHttpError, type RemoteGet } from './media-retry.ts'
+import { outsideMedia } from './egress.ts'
 import { httpUrl } from './parse.ts'
 
 export function createIpBlocklist(extra = '') {
@@ -64,11 +65,13 @@ async function resolvePublic(host: string): Promise<LookupAddress[]> {
   const cached = dnsCache.get(host)
   if (cached && cached.until > Date.now()) return cached.result
   const result = (async () => {
-    const r = await fetch('https://223.5.5.5/resolve?type=A&name=' + encodeURIComponent(host), {
-      dispatcher: fixedDispatcher,
-      signal: AbortSignal.timeout(3000),
-      redirect: 'error',
-    })
+    const r = await outsideMedia(() =>
+      fetch('https://223.5.5.5/resolve?type=A&name=' + encodeURIComponent(host), {
+        dispatcher: fixedDispatcher,
+        signal: AbortSignal.timeout(3000),
+        redirect: 'error',
+      }),
+    )
     if (!r.ok) {
       await r.body?.cancel()
       throw Error('域名解析失败')
@@ -160,12 +163,13 @@ function checked(get: RemoteGet): RemoteGet {
 
 const retryMedia = createMediaRetry()
 export function remotePool(connections: number) {
-  if (!mediaPorts) return checked(route(connections, outboundPorts))
+  if (!mediaPorts) return checked(singleExit(route(connections, outboundPorts)))
   return checked(retryMedia(route(connections, mediaPorts.primary), route(connections, mediaPorts.fallback)))
 }
 // 订阅、采集和海报不随播放切换出口。
-export const openRemote = checked(route(6, outboundPorts))
-export const openMedia = mediaPorts ? remotePool(6) : openRemote
+const general = route(6, outboundPorts)
+export const openRemote = checked(general)
+export const openMedia = mediaPorts ? remotePool(6) : checked(singleExit(general))
 export async function readBytes(r: Awaited<ReturnType<typeof openRemote>>, limit: number, truncate = false) {
   const chunks: Buffer[] = []
   let size = 0

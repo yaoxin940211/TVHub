@@ -17,13 +17,28 @@ const from = ' FROM vod_visible v JOIN sources s ON v.source=s.id WHERE s.enable
 export function pick(film: string) {
   return db.prepare('SELECT v.*,s.title AS provider' + from + 'AND v.film=? ORDER BY s.id,v.id').all(film)
 }
-export function resolveVod(key: string) {
+export function resolveVodInfo(key: string) {
   const match = key.match(/^v([0-9]+)-([0-9]+)-([0-9]+)$/)
   if (!match) return
-  const row = db.prepare('SELECT v.routes' + from + 'AND v.id=?').get(Number(match[1]))
+  const row = db
+    .prepare('SELECT v.routes,v.name,v.source,s.title' + from + 'AND v.id=?')
+    .get(Number(match[1]))
   if (!row) return
   const routes: Route[] = JSON.parse(String(row.routes))
-  return routes[Number(match[2])]?.episodes[Number(match[3])]?.url
+  const group = routes[Number(match[2])]
+  const episode = group?.episodes[Number(match[3])]
+  if (!episode) return
+  return {
+    url: episode.url,
+    name: row.name + ' · ' + episode.label,
+    line: String(row.title) + (routes.length > 1 ? ' · ' + group.code : ''),
+    key: 'v' + row.source,
+    mode: '点播',
+    id: 0,
+  }
+}
+export function resolveVod(key: string) {
+  return resolveVodInfo(key)?.url
 }
 const posterDirectory = 'data/posters'
 const fetching = new Map<string, ReturnType<typeof image>>()

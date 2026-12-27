@@ -1,4 +1,5 @@
 import { pathToFileURL } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { expect, test as base } from '@playwright/test'
 import { join } from 'node:path'
@@ -317,6 +318,65 @@ test('管理员登录和退出只使用当前临时实例', async ({ page, previ
   await expect(page.getByRole('heading', { name: '媒体管理' })).toBeVisible()
   await page.getByRole('button', { name: '退出', exact: true }).click()
   await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible()
+})
+
+test('出口监控仅管理员可读，手机上可以查看实时流量、切换原因和历史记录', async ({ page, preview }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect((await page.request.get('/api/admin/egress')).status()).toBe(401)
+  await page.goto('/admin')
+  const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('登录').click()
+  await button('出口监控').click()
+  await expect(page.getByRole('heading', { name: '出口监控' })).toBeVisible()
+  expect((await page.request.get('/api/admin/egress')).status()).toBe(200)
+  const db = new DatabaseSync(join(preview.work, 'data/egress.db'))
+  try {
+    const now = Date.now(),
+      past = now - 2 * 86400000
+    const insert = db.prepare('INSERT INTO egress VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+    insert.run(
+      'current',
+      '点播',
+      '春日 · 第1集',
+      '高清',
+      'fallback',
+      '切换至备用 · HTTP 403',
+      '',
+      now,
+      now,
+      2,
+      1048576,
+      36123,
+    )
+    insert.run('past', '点播', '冬夜 · 正片', '高清', 'primary', '首选出口', '', past, past, 1, 1024, 35200)
+    await expect(page.getByText('春日 · 第1集')).toBeVisible({ timeout: 7000 })
+    await expect(page.getByText('冬夜 · 正片')).toHaveCount(0)
+    await expect(page.getByText('切换至备用 · HTTP 403')).toBeVisible()
+    await expect(page.getByText('端口 36123')).toBeVisible()
+    await expect(page.locator('.entry').getByText('1.0 MB')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await button('历史记录').click()
+    await expect(page.getByText('冬夜 · 正片')).toBeVisible()
+    const topology = page.getByRole('region', { name: '网络拓扑图' })
+    await expect(topology.getByRole('button', { name: /代理/ })).toContainText('1.0 MB')
+    await topology.getByRole('button', { name: /直连/ }).click()
+    await expect(page.getByLabel('筛选出口')).toHaveValue('primary')
+    await expect(page.getByText('冬夜 · 正片')).toBeVisible()
+    await expect(page.getByText('春日 · 第1集')).toHaveCount(0)
+    await page.getByLabel('历史时间范围').selectOption('1')
+    await expect(page.getByText('没有符合筛选条件的记录')).toBeVisible()
+    await page.getByLabel('筛选出口').selectOption('')
+    await button('仅看切换').click()
+    await page.getByLabel('搜索片名或线路').fill('春日')
+    await expect(page.getByText('春日 · 第1集')).toBeVisible()
+  } finally {
+    db.prepare("DELETE FROM egress WHERE id IN ('current','past')").run()
+    db.close()
+  }
 })
 
 test('管理员添加多仓订阅，识别已有点播源并自动同步新直播列表', async ({ page, preview }) => {

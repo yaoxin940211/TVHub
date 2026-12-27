@@ -4,6 +4,9 @@ import { randomInt } from 'node:crypto'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Response } from 'undici'
+import express from 'express'
+import { openEgress, withMedia } from '../src/egress.ts'
+import type { ExitPage } from '../src/shared/egress.ts'
 import { createMediaRetry, RemoteHttpError, type RemoteGet } from '../src/media-retry.ts'
 import { listenOnLoopback } from './helpers/listen.ts'
 
@@ -49,11 +52,18 @@ test('播放和下载按不同源端口重试完整跳转，保留 Range，订�
   })
   const { openMedia, openRemote, remotePool } = await import('../src/network.ts')
   const range = 'bytes=1-2'
-  const r = await openMedia(url, signal, range)
+  const app = express()
+  const recorder = openEgress(app, ':memory:')
+  t.after(recorder.close)
+  const movie = { kind: '点播' as const, name: '山海 · 第1集', line: '高清' }
+  const r = await withMedia(movie, () => openMedia(url, signal, range))
   assert.equal(r.url, 'http://cdn.test/video.ts')
   assert.equal(r.status, 206)
   assert.equal(await r.text(), 'ok')
-  assert.equal(await (await remotePool(2)(r.url, signal, range)).text(), 'ok')
+  assert.equal(
+    await (await withMedia({ ...movie, kind: '电脑下载' }, () => remotePool(2)(r.url, signal, range))).text(),
+    'ok',
+  )
   assert.deepEqual(seen.splice(0), [
     '首选 /index.m3u8 bytes=1-2',
     '首选 /video.ts bytes=1-2',
@@ -69,6 +79,25 @@ test('播放和下载按不同源端口重试完整跳转，保留 Range，订�
   process.env.TVHUB_OFFLINE = '1'
   await assert.rejects(openMedia(url, signal), /离线模式/)
   assert.equal(seen.length, 2)
+  t.mock.restoreAll()
+  const api = await listenOnLoopback(app)
+  t.after(() => {
+    api.close()
+  })
+  const addr = api.address()
+  assert(addr && typeof addr !== 'string')
+  const data: ExitPage = await (await fetch('http://127.0.0.1:' + addr.port + '/api/admin/egress')).json()
+  assert.equal(data.total, 3)
+  assert.equal(data.traffic.fallback, 6)
+  assert.equal(data.traffic.primary, 4)
+  const switched = data.rows.find((r) => r.route === 'fallback' && r.kind === '点播')!
+  assert.equal(switched.name, movie.name)
+  assert.equal(switched.reason, '切换至备用 · HTTP 403')
+  assert.equal(switched.bytes, 4)
+  assert.ok(switched.port >= split && switched.port <= end)
+  assert.equal(data.rows.find((r) => r.kind === '电脑下载')?.reason, '沿用备用 · HTTP 403')
+  assert.equal(data.rows.find((r) => r.route === 'primary')?.error, 'HTTP 403')
+  assert.doesNotMatch(JSON.stringify(data), /media\.test|cdn\.test/)
 })
 
 test('备用出口可切回首选，站点偏好按来源隔离且五分钟到期', async () => {
