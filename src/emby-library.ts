@@ -134,7 +134,13 @@ export function mediaSources(base: string, lines: Track[], p?: Progress) {
     }
   })
 }
-export function library(server: string, user: string, base: string, savedPaths?: SavedPaths) {
+export function library(
+  server: string,
+  user: string,
+  base: string,
+  savedPaths?: SavedPaths,
+  includeMovieSource = false,
+) {
   const common = {
     ServerId: server,
     LocationType: 'FileSystem',
@@ -162,7 +168,12 @@ export function library(server: string, user: string, base: string, savedPaths?:
     const playable = movie || episode
     const id = season ? seasonId(film) : episode ? episodeId(film, key) : movieId(film)
     const p = playable ? progress(user, film, key) : undefined
-    const lines = tree?.parts.get(key)
+    // Infuse 在打开电影文件夹时就读取首选文件。详情和播放信息仍保留全部线路。
+    const lines = tree
+      ? tree.parts.get(key)
+      : movie && includeMovieSource
+        ? tracks(film, savedPaths).parts.get(key)?.slice(0, 1)
+        : undefined
     const sources = lines ? mediaSources(base, lines, p) : undefined
     const row = tree?.rows[0]
     const date = Date.parse(t.updated.replace(' ', 'T') + '+08:00')

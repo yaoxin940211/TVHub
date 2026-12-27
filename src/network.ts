@@ -2,6 +2,14 @@ import { lookup, type LookupAddress } from 'node:dns'
 import { isIP, isIPv4 } from 'node:net'
 import { Agent, fetch } from 'undici'
 import ipaddr from 'ipaddr.js'
+import {
+  fixedDispatcher,
+  mediaPorts,
+  outboundConnect,
+  outboundPorts,
+  type PortRange,
+} from './outbound-ports.ts'
+import { createMediaRetry, RemoteHttpError, type RemoteGet } from './media-retry.ts'
 import { httpUrl } from './parse.ts'
 
 export function createIpBlocklist(extra = '') {
@@ -57,6 +65,7 @@ async function resolvePublic(host: string): Promise<LookupAddress[]> {
   if (cached && cached.until > Date.now()) return cached.result
   const result = (async () => {
     const r = await fetch('https://223.5.5.5/resolve?type=A&name=' + encodeURIComponent(host), {
+      dispatcher: fixedDispatcher,
       signal: AbortSignal.timeout(3000),
       redirect: 'error',
     })
@@ -76,10 +85,10 @@ async function resolvePublic(host: string): Promise<LookupAddress[]> {
   dnsCache.set(host, { until: Date.now() + 3000, result })
   return result
 }
-function createDispatcher(trustFakeIp: boolean, connections: number) {
+function createDispatcher(trustFakeIp: boolean, connections: number, ports?: PortRange) {
   return new Agent({
     connections,
-    connect: {
+    connect: outboundConnect(ports, {
       timeout: 6500,
       lookup(host, options, cb) {
         const backup = process.env.TVHUB_FAKE_IP_DNS === 'alidns'
@@ -108,28 +117,19 @@ function createDispatcher(trustFakeIp: boolean, connections: number) {
           else finish(addresses)
         })
       },
-    },
+    }),
   })
 }
-type OfflineSource = (
-  url: string,
-  signal: AbortSignal,
-  range?: string,
-) => Promise<Awaited<ReturnType<typeof fetch>>>
-let offlineSource: OfflineSource | undefined
-export function useOfflineSource(source: OfflineSource) {
+let offlineSource: RemoteGet | undefined
+export function useOfflineSource(source: RemoteGet) {
   if (process.env.TVHUB_OFFLINE !== '1') throw Error('模拟数据仅用于离线模式')
   offlineSource = source
 }
-export function remotePool(connections: number) {
-  const dispatcher = createDispatcher(false, connections)
-  const tunnel = process.env.TVHUB_TRUST_FAKE_IP === '1' ? createDispatcher(true, connections) : undefined
-  return async function openRemote(input: string, signal: AbortSignal, range?: string) {
-    let url = checkUrl(input)
-    if (process.env.TVHUB_OFFLINE === '1') {
-      if (!offlineSource) throw Error('离线模式已禁用外部请求')
-      return offlineSource(url, signal, range)
-    }
+function route(connections: number, ports?: PortRange): RemoteGet {
+  const dispatcher = createDispatcher(false, connections, ports)
+  const tunnel =
+    process.env.TVHUB_TRUST_FAKE_IP === '1' ? createDispatcher(true, connections, ports) : undefined
+  return async (url, signal, range) => {
     for (let i = 0; i < 5; i++) {
       const target = new URL(url)
       const response = await fetch(url, {
@@ -142,12 +142,30 @@ export function remotePool(connections: number) {
       await response.body?.cancel()
       const next = response.headers.get('location')
       if (response.status >= 300 && response.status < 400 && next) url = checkUrl(next, url)
-      else throw Error('HTTP ' + response.status)
+      else throw new RemoteHttpError(response.status)
     }
     throw Error('重定向过多')
   }
 }
-export const openRemote = remotePool(6)
+function checked(get: RemoteGet): RemoteGet {
+  return async (input, signal, range) => {
+    const url = checkUrl(input)
+    if (process.env.TVHUB_OFFLINE === '1') {
+      if (!offlineSource) throw Error('离线模式已禁用外部请求')
+      return offlineSource(url, signal, range)
+    }
+    return get(url, signal, range)
+  }
+}
+
+const retryMedia = createMediaRetry()
+export function remotePool(connections: number) {
+  if (!mediaPorts) return checked(route(connections, outboundPorts))
+  return checked(retryMedia(route(connections, mediaPorts.primary), route(connections, mediaPorts.fallback)))
+}
+// 订阅、采集和海报不随播放切换出口。
+export const openRemote = checked(route(6, outboundPorts))
+export const openMedia = mediaPorts ? remotePool(6) : openRemote
 export async function readBytes(r: Awaited<ReturnType<typeof openRemote>>, limit: number, truncate = false) {
   const chunks: Buffer[] = []
   let size = 0

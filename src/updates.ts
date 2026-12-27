@@ -5,12 +5,14 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Express } from 'express'
+import { fixedDispatcher } from './outbound-ports.ts'
 
 const releases = 'https://github.com/yaoxin940211/TVHub/releases'
 
 // Match the portable updater: only a stable tag at the project's latest release URL.
 async function latestTag(request: typeof fetch) {
   const response = await request(releases + '/latest', {
+    ...(fixedDispatcher && { dispatcher: fixedDispatcher }),
     method: 'HEAD',
     redirect: 'manual',
     signal: AbortSignal.timeout(5000),

@@ -9,6 +9,7 @@ coverage/
 *.zip.sha256
 
 # Local accounts, subscriptions, databases and media
+/media-ports.txt
 data/
 downloads/
 *.db

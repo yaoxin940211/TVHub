@@ -6,7 +6,7 @@ import { deviceName, trackStream } from './runtime.ts'
 import { spawn } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import type { Express, RequestHandler, Request as MediaRequest, Response as MediaResponse } from 'express'
-import { checkUrl, openRemote, readBytes, reason, remotePool } from './network.ts'
+import { checkUrl, openMedia, readBytes, reason, remotePool } from './network.ts'
 import { createTsReader } from './ts-reader.ts'
 import type { VideoCache } from './video-cache.ts'
 
@@ -158,7 +158,7 @@ export function installMedia(
   resolve: (id: number) => string | undefined,
   vod: (key: string) => string | undefined,
   live?: (id: string) => string[],
-  fetchMedia = openRemote,
+  fetchMedia = openMedia,
   cache?: VideoCache,
   playbackFile?: (key: string, req: MediaRequest, res: MediaResponse) => string | undefined,
 ) {
@@ -167,7 +167,7 @@ export function installMedia(
   const liveGet = shareMedia(meter(fetchMedia, 'live'))
   const manifests = shareMedia(vodGet)
   const cached = shareMedia(cache?.wrap(vodGet) ?? vodGet)
-  const ts = fetchMedia === openRemote ? meter(remotePool(10), 'vod') : vodGet
+  const ts = fetchMedia === openMedia ? meter(remotePool(10), 'vod') : vodGet
   const readTs = createTsReader(ts, cache?.wrap(ts))
   const refs = new Map<
     string,

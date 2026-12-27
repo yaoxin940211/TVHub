@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict'
+import net from 'node:net'
+import { randomInt } from 'node:crypto'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Response } from 'undici'
+import { createMediaRetry, RemoteHttpError, type RemoteGet } from '../src/media-retry.ts'
+import { listenOnLoopback } from './helpers/listen.ts'
+
+const url = 'http://media.test/index.m3u8'
+const signal = new AbortController().signal
+
+test('播放和下载按不同源端口重试完整跳转，保留 Range，订阅和非法跳转不重试', async (t) => {
+  const first = randomInt(35000, 45000)
+  const split = first + 512
+  const end = split + 511
+  const seen: string[] = []
+  const server = await listenOnLoopback((req, res) => {
+    const port = req.socket.remotePort!
+    const route = port >= split && port <= end ? '备用' : port >= first && port < split ? '首选' : '普通'
+    seen.push([route, req.url, req.headers.range].join(' '))
+    if (req.url === '/index.m3u8') res.writeHead(302, { location: 'http://cdn.test/video.ts' })
+    else if (req.url === '/invalid') res.writeHead(302, { location: 'http://127.0.0.1/private' })
+    else if (req.url === '/subscription' || route !== '备用') res.writeHead(403)
+    else res.writeHead(206, { 'content-range': 'bytes 1-2/10' })
+    res.end('ok')
+  })
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  // 仅替换本测试进程的 TCP 目标，保留真实的源端口绑定、HTTP 连接池和 URL 校验。
+  const connect = net.connect
+  t.mock.method(net, 'connect', (options: net.TcpNetConnectOpts) => {
+    assert.match(options.host!, /^(media|cdn)\.test$/)
+    return connect({ ...options, host: '127.0.0.1', port: address.port })
+  })
+  const env = process.env
+  process.env = {
+    ...env,
+    TVHUB_MEDIA_PORT_RANGES: [first + '-' + (split - 1), split + '-' + end].join(','),
+    TVHUB_OUTBOUND_PORT_RANGE: '',
+    TVHUB_OFFLINE: '0',
+  }
+  t.after(() => {
+    process.env = env
+  })
+  const { openMedia, openRemote, remotePool } = await import('../src/network.ts')
+  const range = 'bytes=1-2'
+  const r = await openMedia(url, signal, range)
+  assert.equal(r.url, 'http://cdn.test/video.ts')
+  assert.equal(r.status, 206)
+  assert.equal(await r.text(), 'ok')
+  assert.equal(await (await remotePool(2)(r.url, signal, range)).text(), 'ok')
+  assert.deepEqual(seen.splice(0), [
+    '首选 /index.m3u8 bytes=1-2',
+    '首选 /video.ts bytes=1-2',
+    '备用 /index.m3u8 bytes=1-2',
+    '备用 /video.ts bytes=1-2',
+    '备用 /video.ts bytes=1-2',
+  ])
+  await assert.rejects(openMedia('http://media.test/invalid', signal), /仅支持公网来源/)
+  await assert.rejects(openRemote('http://media.test/subscription', signal), /HTTP 403/)
+  assert.equal(seen.length, 2)
+  assert.equal(seen[0], '备用 /invalid ')
+  assert.match(seen[1], / \/subscription $/)
+  process.env.TVHUB_OFFLINE = '1'
+  await assert.rejects(openMedia(url, signal), /离线模式/)
+  assert.equal(seen.length, 2)
+})
+
+test('备用出口可切回首选，站点偏好按来源隔离且五分钟到期', async () => {
+  let now = 0
+  const calls: string[] = []
+  let direct = false
+  const get = createMediaRetry(3500, () => now)(
+    async () => {
+      calls.push('首选')
+      if (!direct) throw new RemoteHttpError(451)
+      return new Response('ok')
+    },
+    async () => {
+      calls.push('备用')
+      if (direct) throw new RemoteHttpError(502)
+      return new Response('ok')
+    },
+  )
+  await get(url, signal)
+  await get('http://other.test/test.ts', signal)
+  assert.deepEqual(calls.splice(0), ['首选', '备用', '首选', '备用'])
+  now += 300001
+  await get(url, signal)
+  direct = true
+  await get(url, signal)
+  await get(url, signal)
+  assert.deepEqual(calls, ['首选', '备用', '备用', '首选', '首选'])
+})
+
+test('首选出口等待响应头超时才切换，已开始传输和手动取消均不再重试', async () => {
+  const retry = createMediaRetry(25)
+  let count = 0
+  const second = async () => {
+    count++
+    return new Response('ok')
+  }
+  const wait: RemoteGet = async (_, input) => {
+    await delay(2000, undefined, { signal: input })
+    return new Response('late')
+  }
+  let active: AbortSignal | undefined
+  await retry(async (_, input) => {
+    active = input
+    return new Response('ok')
+  }, second)(url, signal)
+  const cancel = new AbortController()
+  const pending = retry(wait, second)(url, cancel.signal)
+  cancel.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(count, 0)
+  assert.equal(await (await retry(wait, second)(url, signal)).text(), 'ok')
+  assert.equal(active?.aborted, false)
+  assert.equal(count, 1)
+})
+
+test('网络错误或拦截页只重试一次，普通客户端错误和 TLS 证书错误不重试', async () => {
+  for (const status of [400, 401, 404, 416, 429, 503, 408, 'ECONNRESET', 'CERT_HAS_EXPIRED', 'html']) {
+    let calls = 0
+    const get = createMediaRetry()(
+      async () => {
+        if (status === 'html') return new Response('<html>', { headers: { 'Content-Type': 'text/html' } })
+        if (typeof status === 'number') throw new RemoteHttpError(status)
+        throw Error('fetch failed', { cause: { code: status } })
+      },
+      async () => {
+        calls++
+        throw new RemoteHttpError(503)
+      },
+    )
+    await assert.rejects(get(url, signal))
+    assert.equal(calls, [503, 408, 'ECONNRESET', 'html'].includes(status) ? 1 : 0)
+  }
+})

@@ -7,6 +7,29 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
+test('Windows 源码启动仅从当前目录读取媒体端口段，环境变量优先', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'tvhub media-'))
+  t.after(() => rm(cwd, { recursive: true, force: true, maxRetries: 3 }))
+  for (const dir of ['dist', 'node_modules/.bin']) mkdirSync(join(cwd, dir), { recursive: true })
+  for (const file of ['dist/index.html', 'node_modules/.bin/tsx.cmd']) writeFileSync(join(cwd, file), '')
+  copyFileSync('start.cmd', join(cwd, 'start.cmd'))
+  writeFileSync(join(cwd, 'npm.cmd'), '@echo ports=[%TVHUB_MEDIA_PORT_RANGES%]\r\n')
+  function start(value = '') {
+    const result = spawnSync('cmd.exe', ['/d', '/c', 'start.cmd'], {
+      cwd, env: { ...process.env, TVHUB_MEDIA_PORT_RANGES: value },
+      encoding: 'utf8', timeout: 10000, windowsHide: true,
+    })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    return result.stdout
+  }
+  assert.ok(start().includes('ports=[]'))
+  writeFileSync(join(cwd, 'media-ports.txt'), '35000-35999,36000-36999\r\n')
+  assert.ok(start().includes('ports=[35000-35999,36000-36999]'))
+  assert.ok(start('41000-41999,42000-42999').includes('ports=[41000-41999,42000-42999]'))
+})
+
 test('Windows 重启核对实例、端口和健康状态，清理计划任务遗留的服务进程', {
   skip: process.platform !== 'win32',
 }, async (t) => {

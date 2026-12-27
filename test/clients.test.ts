@@ -256,6 +256,32 @@ test('局域网订阅和跨客户端播放', async (t) => {
     assert.equal((await account({ action: 'add', name: 'guest', password: 'test-pass-123' })).status, 200)
   })
   const other = await login('guest', 'test-pass-123')
+  await t.test('Infuse 打开电影分类时列表带首选播放文件，详情与播放接口保留所有线路', async () => {
+    const headers = { 'X-Emby-Authorization': 'Emby Client="Infuse", Token="' + a.AccessToken + '"' }
+    const get = async (path: string) => (await fetch(base + path, { headers })).json()
+    const views = await get('/Users/' + a.User.Id + '/Views')
+    const movies = views.Items.find((v: { CollectionType: string }) => v.CollectionType === 'movies')
+    const query = '?ParentId=' + movies.Id + '&Limit=50&StartIndex=0'
+    const path = '/Users/' + a.User.Id + '/Items'
+    assert.equal((await fetch(base + path + query)).status, 401)
+    const page = await get(path + query)
+    assert.equal(page.TotalRecordCount, 1)
+    assert.equal(page.StartIndex, 0)
+    const movie = page.Items[0]
+    assert.equal(movie.Type, 'Movie')
+    assert.equal(movie.MediaSources?.length, 1)
+    const all = (await get('/Items/' + movie.Id + '/PlaybackInfo')).MediaSources
+    assert.equal(all.length, 2)
+    assert.deepEqual(movie.MediaSources[0], all[0])
+    assert.equal(movie.Path, all[0].Path)
+    assert.equal(movie.Container, all[0].Container)
+    assert.deepEqual(movie.MediaStreams, all[0].MediaStreams)
+    assert.equal((await get(path + '/' + movie.Id)).MediaSources.length, 2)
+    assert.equal((await get(prefix + query)).Items[0].Path, movie.Path)
+    assert.equal((await get(path + '?IncludeItemTypes=Series')).Items[0].MediaSources, undefined)
+    const simple = await (await call(prefix + query, undefined, a.AccessToken)).json()
+    assert.equal(simple.Items[0].MediaSources, undefined)
+  })
   await t.test('VidHub 电影详情展示默认文件，保留全部播放选项', async () => {
     const headers = { 'X-Emby-Token': a.AccessToken, 'User-Agent': 'VidHub' }
     const get = async (path: string) => (await fetch(base + path, { headers })).json()
