@@ -14,6 +14,7 @@ export type QualityInput = {
   cached?: number
   last?: boolean
   local?: boolean
+  temporary?: boolean
 }
 export function emptyHealth(): Health {
   return {
@@ -58,7 +59,7 @@ export function record(h: Health, event: Outcome, at: number, first = 0, height 
 const weights = { balanced: [30, 25, 20, 15, 10], smooth: [30, 34, 21, 5, 10], quality: [24, 17, 9, 40, 10] }
 const unit = (n: number) => Math.min(1, Math.max(0, n))
 export function rank(input: QualityInput, mode: Preference = 'balanced', hevc = true, now = Date.now()) {
-  if (input.local) return 500
+  if (input.local) return input.temporary ? 400 : 500
   const { health: h, probe } = input
   const age = h ? unit(1 - (now - h.updated) / 86400000 / 7) : 0
   const ratio = input.attempts ? (input.successes || 0) / input.attempts : 0.72

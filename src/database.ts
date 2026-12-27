@@ -59,6 +59,12 @@ function migrate(db: DatabaseSync, defaults: boolean) {
    source INTEGER REFERENCES sources ON DELETE CASCADE, tvg TEXT,name TEXT,start INTEGER,end INTEGER,title TEXT);
   CREATE INDEX IF NOT EXISTS byname ON programs(name,end);
   CREATE INDEX IF NOT EXISTS bytvg ON programs(tvg,end);
+  CREATE TABLE IF NOT EXISTS phone_settings(
+   id INTEGER PRIMARY KEY CHECK(id=1), hours INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS phone_ready(
+   id INTEGER PRIMARY KEY, owner TEXT NOT NULL, device TEXT NOT NULL, film TEXT NOT NULL,
+   part TEXT NOT NULL, fingerprint TEXT NOT NULL, mode TEXT NOT NULL,
+   folder TEXT, bytes INTEGER NOT NULL, expires INTEGER NOT NULL);
   `)
   const streamColumns = new Set(
     db

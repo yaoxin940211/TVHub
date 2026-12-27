@@ -5,7 +5,7 @@ import { warmed } from './measure.ts'
 import { deviceName, trackStream } from './runtime.ts'
 import { spawn } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
-import type { Express, RequestHandler } from 'express'
+import type { Express, RequestHandler, Request as MediaRequest, Response as MediaResponse } from 'express'
 import { checkUrl, openRemote, readBytes, reason, remotePool } from './network.ts'
 import { createTsReader } from './ts-reader.ts'
 import type { VideoCache } from './video-cache.ts'
@@ -160,7 +160,7 @@ export function installMedia(
   live?: (id: string) => string[],
   fetchMedia = openRemote,
   cache?: VideoCache,
-  playbackFile?: (key: string) => string | undefined,
+  playbackFile?: (key: string, req: MediaRequest, res: MediaResponse) => string | undefined,
 ) {
   const secret = randomBytes(32)
   const vodGet = meter(fetchMedia, 'vod')
@@ -261,8 +261,8 @@ export function installMedia(
   })
   const serve: RequestHandler = async (req, res) => {
     const requested = String(res.locals.mediaKey ?? req.params.key)
-    if (/^v\d+-\d+-\d+\.[a-f0-9]{24}\.mp4$/.test(requested)) {
-      const file = playbackFile?.(requested)
+    if (/^v\d+-\d+-\d+\.p?[a-f0-9]{24}\.mp4$/.test(requested)) {
+      const file = playbackFile?.(requested, req, res)
       if (!file) return res.sendStatus(404)
       trackStream(
         req.socket.remoteAddress || '',
