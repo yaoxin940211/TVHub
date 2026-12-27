@@ -1,3 +1,4 @@
+import { segmentDecoder } from './hls-key.ts'
 import { bandwidth } from './bandwidth.ts'
 import { ffmpeg } from './ffmpeg.ts'
 import { requireSpace, verifyVideo, type Verification } from './download-files.ts'
@@ -17,6 +18,7 @@ export { parseDownloadList } from './download-hls.ts'
 export type TransferOptions = {
   id: string
   cache?: VideoCache
+  allowIdentity?: boolean
   verify?: boolean
   planned?: (seconds: number, size?: number) => void
   verified?: (v: Verification) => void
@@ -130,6 +132,7 @@ async function planFor(
         return { body: (await readBytes(r, 8 * 1024 * 1024)).toString(), base: r.url || input }
       }),
     options?.planned,
+    options?.allowIdentity,
   )
 }
 
@@ -197,9 +200,9 @@ async function* ordered(files: string[]) {
 async function pieceFiles(plan: Plan, work: string) {
   const fingerprint = createHash('sha256').update(JSON.stringify(plan)).digest('hex')
   const previous = join(work, fingerprint)
-  // Byte ranges and paired playlists can share a URL while identifying different bytes.
+  // Key changes, byte ranges and paired playlists can give the same URL different bytes.
   // Only resume them under an exact plan fingerprint.
-  const hls = plan.format !== 'mp4' && !plan.audio && !plan.pieces.some((piece) => piece.length)
+  const hls = !plan.keys && plan.format !== 'mp4' && !plan.audio && !plan.pieces.some((piece) => piece.length)
   const dir = hls ? join(work, 'hls') : previous
   await mkdir(dir, { recursive: true })
   const existing = new Set(await readdir(dir))
@@ -246,6 +249,11 @@ async function fetchToFile(
   let timer = watch()
   const tmp = file + '.part'
   try {
+    const encrypted = piece.encryption
+    const decoder = encrypted
+      ? await segmentDecoder(plan.keys![encrypted.key], encrypted.iv, get, signal)
+      : undefined
+    request.throwIfAborted()
     const r = await get(piece.url, request, range)
     if (range) {
       const actual = r.headers.get('content-range') || ''
@@ -290,7 +298,14 @@ async function fetchToFile(
           await bandwidth.pace(options.id, data.byteLength, signal)
           timer = watch()
         }
-        yield data
+        yield decoder ? decoder.update(data) : data
+      }
+      if (decoder) {
+        try {
+          yield decoder.final()
+        } catch {
+          throw Error('无法读取加密的 HLS 分片')
+        }
       }
     }
     await pipeline(chunks(), createWriteStream(tmp, { highWaterMark: 256 * 1024 }), { signal: request })
@@ -335,8 +350,11 @@ export async function downloadMedia(
   if (plan.size) options?.planned?.(0, plan.size)
   const init = plan.format === 'mov' ? plan.pieces[0].url : ''
   const entries = await pieceFiles(plan, work)
+  // Playback expects the original ciphertext, while downloaded TS files are already decoded.
   const cache =
-    plan.audio || (plan.format !== 'mp4' && plan.pieces.some((p) => p.length)) ? undefined : options?.cache
+    plan.keys || plan.audio || (plan.format !== 'mp4' && plan.pieces.some((p) => p.length))
+      ? undefined
+      : options?.cache
   // After a bad merge or a corrupt file, a user-initiated retry must be
   // able to replace the suspect bytes. Keep the originals until a fresh
   // piece is complete and retain progress if this recovery is paused.

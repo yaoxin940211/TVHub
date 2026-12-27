@@ -1,8 +1,10 @@
+import { identityKey, type HlsKey } from './hls-key.ts'
 import { checkUrl } from './network.ts'
 
-export type Piece = { url: string; start?: number; length?: number }
+export type Piece = { url: string; start?: number; length?: number; encryption?: { key: number; iv: string } }
 export type Plan = {
   pieces: Piece[]
+  keys?: HlsKey[]
   format: 'mpegts' | 'mov' | 'mp4'
   size?: number
   validator?: string
@@ -29,13 +31,26 @@ function piece(url: string, spec?: string, previous?: Piece): Piece {
 
 // Accept only finished, clear VOD. Never pass a playlist or remote address to FFmpeg.
 export function parseDownloadList(body: string, base: string): Plan | string | Rendition {
+  return parseHlsList(body, base)
+}
+
+export function parseHlsList(body: string, base: string, allowIdentity = false): Plan | string | Rendition {
   const lines = body
     .trim()
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean)
   if (lines[0] !== '#EXTM3U') throw Error('无效的 HLS 清单')
+  const keys: HlsKey[] = []
+  const changes = new Map<number, number>()
+  let segment = 0
   for (const line of lines) {
+    if (!line.startsWith('#')) segment++
+    if (allowIdentity && line.startsWith('#EXT-X-KEY:')) {
+      const key = identityKey(line, base)
+      changes.set(segment, key ? keys.push(key) - 1 : -1)
+      continue
+    }
     if (/^#EXT-X-(?:SESSION-)?KEY\b/i.test(line) && line !== '#EXT-X-KEY:METHOD=NONE')
       throw Error('不支持加密或受保护的视频')
     if (/^#EXT-X-(?:GAP|I-FRAMES-ONLY)\b/.test(line)) throw Error('暂不支持此分片格式')
@@ -52,6 +67,7 @@ export function parseDownloadList(body: string, base: string): Plan | string | R
       : [],
   )
   if (variants.length) {
+    if (keys.length) throw Error('不支持加密主清单')
     const best = variants.sort((a, b) => b.rate - a.rate)[0]
     if (!best.url || best.url.startsWith('#')) throw Error('缺少子清单')
     const video = checkUrl(best.url, base)
@@ -100,7 +116,20 @@ export function parseDownloadList(body: string, base: string): Plan | string | R
     pieces.length > maxPieces
   )
     throw Error('分片清单不完整或过长')
-  return { pieces, format }
+  if (!keys.length) return { pieces, format }
+  if (format !== 'mpegts' || pieces.some((p) => p.length)) throw Error('仅支持整段加密的 TS 视频')
+  const sequences = lines.filter((line) => line.startsWith('#EXT-X-MEDIA-SEQUENCE:'))
+  const raw = sequences[0]?.slice('#EXT-X-MEDIA-SEQUENCE:'.length).trim() ?? '0'
+  if (sequences.length > 1 || !/^\d{1,20}$/.test(raw) || BigInt(raw) + BigInt(count) > 2n ** 64n)
+    throw Error('HLS 分片序号异常')
+  const sequence = BigInt(raw)
+  let key = -1
+  for (const [i, part] of pieces.entries()) {
+    key = changes.get(i) ?? key
+    if (key >= 0)
+      part.encryption = { key, iv: keys[key].iv ?? (sequence + BigInt(i)).toString(16).padStart(32, '0') }
+  }
+  return { pieces, format, keys }
 }
 
 type LoadList = (url: string) => Promise<{ body: string; base: string }>
@@ -108,12 +137,13 @@ export async function planHls(
   url: string,
   load: LoadList,
   planned?: (seconds: number) => void,
+  allowIdentity = false,
 ): Promise<Plan> {
   let sound: string | undefined
   async function resolve(input: string, audio = false) {
     for (let i = 0; i < 4; i++) {
       const { body, base } = await load(input)
-      const list = parseDownloadList(body, base)
+      const list = parseHlsList(body, base, allowIdentity && !audio && !sound)
       if (typeof list === 'string') {
         input = list
         continue

@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { listenOnLoopback } from './helpers/listen.ts'
-import { createHash } from 'node:crypto'
+import { createCipheriv, createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
@@ -13,6 +13,7 @@ import express from 'express'
 import { Response } from 'undici'
 import { downloadMedia, parseDownloadList, type FetchMedia } from '../src/download-media.ts'
 import { installDownloads } from '../src/downloads.ts'
+import { VideoCache } from '../src/video-cache.ts'
 import { ffmpeg } from '../src/ffmpeg.ts'
 
 const base = 'https://example.org/video/index.m3u8'
@@ -22,7 +23,7 @@ function temp(t: { after: (fn: () => void) => void }) {
   return dir
 }
 
-test('下载仅处理完整明文清单，优先高码率，拒绝内网和加密分片', () => {
+test('默认下载解析仅处理完整明文清单，优先高码率，拒绝内网和加密分片', () => {
   const body = '#EXTM3U\n#EXTINF:4,\n1.ts\n#EXT-X-ENDLIST'
   assert.deepEqual(parseDownloadList(body, base), {
     format: 'mpegts',
@@ -172,14 +173,7 @@ test('并发分片遇到限流后退避减半，重试完成后逐步恢复', as
   if (limit > 1) assert.ok(Math.max(...recovery) > reduced)
 })
 
-test('真实 FFmpeg 合并分片，恢复任务时复用已下载的分片', async (t) => {
-  if (ffmpeg === 'ffmpeg' && spawnSync(ffmpeg, ['-version'], { windowsHide: true }).status !== 0) {
-    t.skip('系统缺少 FFmpeg')
-    return
-  }
-  const dir = temp(t),
-    output = join(dir, '片目.mp4'),
-    work = join(dir, 'work')
+function makeTsPlaylist(dir: string, seconds: number) {
   execFileSync(
     ffmpeg,
     [
@@ -191,7 +185,7 @@ test('真实 FFmpeg 合并分片，恢复任务时复用已下载的分片', asy
       '-i',
       'testsrc2=size=96x64:rate=10',
       '-t',
-      '8',
+      String(seconds),
       '-c:v',
       'libx264',
       '-g',
@@ -208,6 +202,17 @@ test('真实 FFmpeg 合并分片，恢复任务时复用已下载的分片', asy
     ],
     { cwd: dir, windowsHide: true },
   )
+}
+
+test('真实 FFmpeg 合并分片，恢复任务时复用已下载的分片', async (t) => {
+  if (ffmpeg === 'ffmpeg' && spawnSync(ffmpeg, ['-version'], { windowsHide: true }).status !== 0) {
+    t.skip('系统缺少 FFmpeg')
+    return
+  }
+  const dir = temp(t),
+    output = join(dir, '片目.mp4'),
+    work = join(dir, 'work')
+  makeTsPlaylist(dir, 8)
   const calls = new Map<string, number>()
   const get: FetchMedia = async (url, signal) => {
     const file = url.split('/').pop()!
@@ -253,6 +258,113 @@ test('真实 FFmpeg 合并分片，恢复任务时复用已下载的分片', asy
   )
   assert.match(result, /frame=80\b/)
 })
+test('电脑下载混合明文和 AES-128 的 TS，按序号和显式 IV 轮换，断点后能合并成片', async (t) => {
+  if (ffmpeg === 'ffmpeg' && spawnSync(ffmpeg, ['-version'], { windowsHide: true }).status !== 0) {
+    t.skip('系统缺少 FFmpeg')
+    return
+  }
+  const dir = temp(t)
+  const work = join(dir, 'work')
+  const output = join(dir, 'mixed.mp4')
+  makeTsPlaylist(dir, 5)
+  const body = [
+    '#EXTM3U',
+    '#EXT-X-MEDIA-SEQUENCE:42',
+    '#EXT-X-KEY:METHOD=NONE',
+    '#EXTINF:1,',
+    'index0.ts',
+    '#EXT-X-KEY:METHOD=AES-128,URI="a.key",KEYFORMAT="identity"',
+    '#EXTINF:1,',
+    'index1.ts',
+    '#EXTINF:1,',
+    'index2.ts',
+    '#EXT-X-KEY:METHOD=NONE',
+    '#EXTINF:1,',
+    'index3.ts',
+    '#EXT-X-KEY:METHOD=AES-128,URI="b.key",IV=0x1234',
+    '#EXTINF:1,',
+    'index4.ts',
+    '#EXT-X-ENDLIST',
+  ].join('\n')
+  const keys = [randomBytes(16), randomBytes(16)]
+  const calls: string[] = []
+  const c = new AbortController()
+  const get: FetchMedia = async (url, signal) => {
+    const name = url.split('/').at(-1)!
+    calls.push(name)
+    if (url === base) return new Response(body)
+    if (name.endsWith('.key')) return new Response(keys[name === 'a.key' ? 0 : 1])
+    const i = Number(name[5])
+    const bytes = readFileSync(join(dir, name))
+    if (i === 0 || i === 3) return new Response(bytes)
+    if (i === 4 && !c.signal.aborted) await wait(5000, null, { signal })
+    const iv = Buffer.alloc(16)
+    iv.writeUInt32BE(i === 4 ? 0x1234 : 42 + i, 12)
+    const cipher = createCipheriv('aes-128-cbc', keys[i === 4 ? 1 : 0], iv)
+    return new Response(Buffer.concat([cipher.update(bytes), cipher.final()]))
+  }
+  const cache = new VideoCache(join(dir, 'cache'))
+  await cache.ready
+  cache.cached = async () => assert.fail('加密清单不能复用播放缓存')
+  cache.publish = () => assert.fail('不能把已解密分片提供给在线播放')
+  const options = { id: 'mixed', verify: true, allowIdentity: true, cache }
+  await assert.rejects(
+    downloadMedia(
+      base,
+      work,
+      output,
+      c.signal,
+      (p) => {
+        if (p.done === 4) c.abort()
+      },
+      get,
+      options,
+    ),
+    /abort/i,
+  )
+  assert.equal(calls.filter((n) => n === 'a.key').length, 1)
+  await downloadMedia(base, work, output, new AbortController().signal, () => {}, get, options)
+  assert.equal(calls.filter((n) => n === 'index1.ts').length, 1)
+  const frames = execFileSync(
+    ffmpeg,
+    ['-v', 'error', '-i', output, '-f', 'null', '-', '-progress', 'pipe:1'],
+    { encoding: 'utf8', windowsHide: true },
+  )
+  assert.match(frames, /frame=50\b/)
+})
+
+test('电脑下载拒绝 DRM、内网密钥和无效序号，不请求密钥或分片', async (t) => {
+  const dir = temp(t)
+  for (const tag of [
+    '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"',
+    '#EXT-X-SESSION-KEY:METHOD=AES-128,URI="key"',
+    '#EXT-X-KEY:METHOD=AES-128,URI="key",IV=bad',
+    '#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXT-X-BYTERANGE:16@0',
+    '#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXT-X-MAP:URI="init.mp4"',
+    '#EXT-X-KEY:METHOD=AES-128,URI="key",KEYFORMAT="com.apple.streamingkeydelivery"',
+    '#EXT-X-KEY:METHOD=AES-128,URI="http://127.0.0.1/key"',
+    '#EXT-X-MEDIA-SEQUENCE:18446744073709551616\n#EXT-X-KEY:METHOD=AES-128,URI="key"',
+  ]) {
+    const calls: string[] = []
+    await assert.rejects(
+      downloadMedia(
+        base,
+        join(dir, 'work'),
+        join(dir, 'out.mp4'),
+        new AbortController().signal,
+        () => {},
+        async (url) => {
+          calls.push(url)
+          return new Response('#EXTM3U\n' + tag + '\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST')
+        },
+        { id: 'reject', allowIdentity: true },
+      ),
+      /加密|公网|序号/,
+    )
+    assert.deepEqual(calls, [base])
+  }
+})
+
 test('MP4 坏块校验失败后重新请求，普通中断仍可复用已写完的块', async (t) => {
   const dir = temp(t)
   const url = 'https://example.org/v.mp4'
