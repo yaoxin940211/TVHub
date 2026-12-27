@@ -80,6 +80,65 @@ test('播放页可以切换线路和分集', async ({ page }) => {
   await expect(page.locator('.episodes .chosen')).toContainText('第2集')
 })
 
+test.describe('手机全屏', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } })
+
+  test('仅支持视频全屏时，点播全屏按钮直接调用当前视频的系统控件', async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(document, 'fullscreenEnabled', { value: false })
+      Object.defineProperties(HTMLVideoElement.prototype, {
+        webkitSupportsFullscreen: { value: true },
+        webkitEnterFullscreen: {
+          value(this: HTMLVideoElement) {
+            this.dataset.fullscreen = String(navigator.userActivation.isActive)
+          },
+        },
+      })
+    })
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
+    await page.goto(href!)
+    const video = page.locator('.player video')
+    await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(0)
+    await page.getByRole('button', { name: '全屏', exact: true }).tap()
+    await expect(video).toHaveAttribute('data-fullscreen', 'true')
+    await expect(page.locator('.player')).not.toHaveClass(/expanded|rotated/)
+  })
+})
+
+test('播放已下载影片时直读成片，不测速或请求原视频，拖动仍可播放', async ({ page }) => {
+  const media = new Set<string>()
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/media/') || path === '/api/playback/probe') media.add(path)
+  })
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="暮色飞船"]').getAttribute('href')
+  await page.goto(href!)
+  await expect(page.getByText('正在播放服务电脑上的已下载视频')).toBeVisible()
+  const video = page.locator('.player video')
+  await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(0)
+  await video.evaluate((v) => ((v as HTMLVideoElement).currentTime = 20))
+  await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(1)
+  expect([...media]).toHaveLength(1)
+  expect([...media][0]).toMatch(/^\/media\/v\d+-\d+-\d+\.[a-f0-9]{24}\.mp4$/)
+})
+
+test('成片无法解码时网页播放器回退原线路', async ({ page }) => {
+  let attempted = false
+  await page.route(/\/media\/v\d+-\d+-\d+\.[a-f0-9]{24}\.mp4$/, (route) => {
+    attempted = true
+    return route.fulfill({ contentType: 'video/mp4', body: 'invalid' })
+  })
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="暮色飞船"]').getAttribute('href')
+  await page.goto(href!)
+  const video = page.locator('.player video')
+  await expect.poll(() => video.evaluate((v) => (v as HTMLVideoElement).readyState)).toBeGreaterThan(0)
+  expect(attempted).toBe(true)
+  await expect(video).toHaveAttribute('src', /^\/media\/v\d+-\d+-\d+\.mp4$/)
+})
+
 test('切换直播频道并查看节目单', async ({ page }) => {
   await page.goto('/?view=0')
   const channel = page.locator('.station').filter({ hasText: '海湾频道' })

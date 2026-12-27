@@ -43,7 +43,10 @@ const props = defineProps<{
 const emit = defineEmits<{ step: [direction: -1 | 1]; choose: [key: string] }>()
 const screenEl = ref<HTMLDivElement>()
 const lastControl = ref<HTMLButtonElement>()
-const { expanded, landscape, leave, fullscreenChanged } = playerScreen(() => screenEl.value)
+const { expanded, landscape, leave, fullscreenChanged } = playerScreen(
+  () => screenEl.value,
+  () => props.video,
+)
 const panel = ref<'help' | 'list'>()
 const fill = ref(false),
   idle = ref(false)
