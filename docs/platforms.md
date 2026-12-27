@@ -61,13 +61,13 @@ TVHUB_LOCAL_ONLY=1 PORT=3100 npm start
 
 ## 从 GHCR 运行 Docker 镜像
 
-从 v1.2.0 起可直接拉取 `ghcr.io/yaoxin940211/tvhub`。Docker 根据宿主机选择 `linux/amd64` 或 `linux/arm64`。下例固定使用 v1.2.0，也可选用[发布页](https://github.com/yaoxin940211/TVHub/releases)中的其他版本。使用 `latest` 可拉取最新稳定版。预发布仅有版本标签。请使用空闲端口和新的容器名、卷名。
+从 v1.2.0 起可直接拉取 `ghcr.io/yaoxin940211/tvhub`。Docker 根据宿主机选择 `linux/amd64` 或 `linux/arm64`。下例固定使用 v1.3.0，也可选用[发布页](https://github.com/yaoxin940211/TVHub/releases)中的其他版本。使用 `latest` 可拉取最新稳定版。预发布仅有版本标签。请使用空闲端口和新的容器名、卷名。
 
 ```sh
 docker run -d --name tvhub-ghcr --init -p 127.0.0.1:3100:3100 \
   -e PORT=3100 -e TVHUB_PUBLIC_HOST=127.0.0.1 \
   -v tvhub_ghcr_data:/opt/tvhub/data -v tvhub_ghcr_downloads:/opt/tvhub/downloads \
-  ghcr.io/yaoxin940211/tvhub:v1.2.0
+  ghcr.io/yaoxin940211/tvhub:v1.3.0
 docker exec tvhub-ghcr cat data/initial-admin.txt
 ```
 
@@ -93,7 +93,7 @@ docker compose -p tvhub-home down
 
 ## 出站端口配置
 
-使用包含[媒体双出口](guide.md#媒体双出口重试)的源码或构建包时，可以给启动进程设置环境变量。v1.2.0 的包和镜像尚不支持。仅 Windows 源码版的 `start.cmd` 会读取 `media-ports.txt`。
+从 v1.3.0 起，可以给启动进程设置环境变量，启用[媒体双出口](guide.md#媒体双出口重试)。仅 Windows 源码版的 `start.cmd` 会读取 `media-ports.txt`。
 
 - **Linux 和 macOS**　在执行启动命令的同一终端运行 `export TVHUB_MEDIA_PORT_RANGES='35000-35999,36000-36999'`。如需通用端口段，再运行 `export TVHUB_OUTBOUND_PORT_RANGE='34000-34999'`。请按本机空闲端口调整示例。系统服务需在服务配置中传入变量。
 - **Docker**　在 `docker run` 的镜像名前加入 `-e TVHUB_MEDIA_PORT_RANGES=35000-35999,36000-36999`。使用仓库的 Compose 文件时，在 `services.tvhub.environment` 下增加 `TVHUB_MEDIA_PORT_RANGES: "35000-35999,36000-36999"` 并重建容器。通用端口段同样通过环境变量传入。
