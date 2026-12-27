@@ -7,6 +7,10 @@ import type { Maintenance } from './catalog.ts'
 import { parseGuide, parseList } from './parse.ts'
 import { syncVod, type SyncProgress } from './vod.ts'
 
+export function isPlaybackWrite(task: Maintenance) {
+  return task.action === 'progress' || task.action === 'deleteProgress' || task.action === 'checked'
+}
+
 export async function applyMaintenance(
   db: DatabaseSync,
   task: Maintenance,
@@ -21,6 +25,11 @@ export async function applyMaintenance(
   if (task.action === 'adult') {
     return Number(
       db.prepare('UPDATE vod_settings SET show_adult=? WHERE id=1').run(Number(task.show)).changes,
+    )
+  }
+  if (task.action === 'deleteProgress') {
+    return Number(
+      db.prepare('DELETE FROM viewer_progress WHERE viewer=? AND film=?').run(task.viewer, task.film).changes,
     )
   }
   if (task.action === 'progress') {

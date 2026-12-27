@@ -41,11 +41,31 @@ export function read<T>(name: string, initial: T): T {
 export function save(key: string, value: unknown) {
   try {
     localStorage.setItem('tvhub.vod.' + key, JSON.stringify(value))
-  } catch {}
+    return true
+  } catch {
+    return false
+  }
 }
 export function historyList() {
   if (viewer.value) return synced
   return read<Record<string, RecordItem>>('history', {})
+}
+export async function deleteHistory(film: string) {
+  if (!viewer.value) {
+    const list = historyList()
+    delete list[film]
+    if (!save('history', list)) throw Error('无法保存本机观看记录，请检查浏览器存储权限')
+    return list
+  }
+  const response = await fetch('/api/viewer/history/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-TVHub': '1' },
+    body: JSON.stringify({ viewer: viewer.value.id, film }),
+  })
+  if (response.status === 401 || response.status === 400) throw Error('请刷新页面后确认观看账号')
+  if (!response.ok) throw Error('删除观看记录失败，请稍后重试')
+  synced = (await response.json()).history
+  return synced
 }
 export function position(seconds: number) {
   const n = Math.floor(seconds)

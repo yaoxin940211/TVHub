@@ -115,17 +115,15 @@ export function installViewers(app: Express) {
     revoke(res.locals.token)
     res.clearCookie('tvviewer', { path: '/api/viewer' }).json({ ok: true })
   })
-  api.get('/history', (req, res) => {
-    const user = res.locals.user
+  function webHistory(user: Viewer, film = '') {
     const list = recent(user.id)
-    const film = String(req.query.film || '')
     if (film && !list.some((p) => p.film === film)) {
       const row = db
         .prepare('SELECT * FROM viewer_progress WHERE viewer=? AND film=? ORDER BY at DESC LIMIT 1')
         .get(user.id, film)
       if (row) list.push(row as unknown as Progress)
     }
-    res.json({
+    return {
       user,
       history: Object.fromEntries(
         list.map((p) => [
@@ -140,7 +138,19 @@ export function installViewers(app: Express) {
           },
         ]),
       ),
-    })
+    }
+  }
+  api.get('/history', (req, res) => {
+    res.json(webHistory(res.locals.user, String(req.query.film || '')))
+  })
+  api.post('/history/delete', async (req, res) => {
+    const user = res.locals.user
+    const { viewer, film } = req.body || {}
+    if (viewer !== user.id || typeof film !== 'string' || !/^[a-f0-9]{24}$/.test(film))
+      return res.sendStatus(400)
+    const task: Maintenance = { action: 'deleteProgress', id: 0, viewer: user.id, film }
+    await (maintenance(task) ?? applyMaintenance(db, task))
+    res.json(webHistory(user))
   })
   api.post('/progress', async (req, res) => {
     const p = req.body

@@ -66,6 +66,100 @@ for (const [width, height] of [
   })
 }
 
+test('游客可在手机上取消或确认删除单部观看记录，刷新后保留收藏和其他影片', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  const posters = page.locator('.poster')
+  await expect(posters).toHaveCount(4)
+  await expect(page.getByTitle('删除观看记录')).toHaveCount(0)
+  await page.evaluate(() => {
+    const id = (name: string) =>
+      new URL(
+        document.querySelector<HTMLAnchorElement>('.poster a[title="' + name + '"]')!.href,
+      ).searchParams.get('film')!
+    const entry = { time: 10, duration: 30, at: Date.now(), label: '第1集', episode: 'n1', route: '1' }
+    localStorage.setItem(
+      'tvhub.vod.history',
+      JSON.stringify({ [id('山谷日记')]: entry, [id('星海列车')]: entry }),
+    )
+    localStorage.setItem('tvhub.vod.favorites', JSON.stringify([id('山谷日记')]))
+  })
+  await page.getByRole('button', { name: '最近观看' }).click()
+  await expect(posters).toHaveCount(2)
+  const remove = page.getByRole('button', { name: '删除《山谷日记》的观看记录' })
+  page.once('dialog', (d) => d.dismiss())
+  await remove.click()
+  await expect(posters).toHaveCount(2)
+  page.once('dialog', (d) => d.accept())
+  await remove.click()
+  await expect(posters).toHaveCount(1)
+  await expect(page.locator('.heading small')).toHaveText('1')
+  await page.reload()
+  await expect(posters).toHaveCount(1)
+  await expect(posters).toContainText('星海列车')
+  await page.getByRole('button', { name: '我的收藏' }).click()
+  await expect(posters).toContainText('山谷日记')
+  await expect(posters).not.toContainText('看到')
+  await expect(page.getByTitle('删除观看记录')).toHaveCount(0)
+})
+
+test('关闭已暂停的游客播放页不会恢复在另一页删除的观看记录', async ({ page }) => {
+  await page.goto('/')
+  const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
+  await page.goto(href!)
+  const video = page.locator('.player video')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0)
+  await video.evaluate((v: HTMLVideoElement) => v.pause())
+  const history = await page.context().newPage()
+  await history.goto('/vod?view=2')
+  history.once('dialog', (d) => d.accept())
+  await history.getByTitle('删除观看记录').click()
+  await expect(history.locator('.library .empty')).toBeVisible()
+  await page.goto('/vod?view=2')
+  await expect(page.locator('.library .empty')).toBeVisible()
+})
+
+test('账号失效时保留观看记录，重新登录后可删除且不修改游客进度', async ({ page, preview }) => {
+  const password = readFileSync(join(preview.work, 'data/initial-viewer.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  const headers = { 'X-TVHub': '1' }
+  const login = async () => {
+    const result = await page.request.post('/api/viewer/login', {
+      headers,
+      data: { username: 'home', password },
+    })
+    expect(result.ok()).toBe(true)
+  }
+  await login()
+  const { user } = await (await page.request.get('/api/viewer/history')).json()
+  const { items } = await (await page.request.get('/api/vod')).json()
+  const film = items[0].film
+  const data = { viewer: user.id, film, episode: 'n1', time: 10, duration: 30 }
+  expect((await page.request.post('/api/viewer/progress', { headers, data })).ok()).toBe(true)
+  await page.goto('/vod?view=2')
+  const remove = page.getByTitle('删除观看记录')
+  await expect(remove).toBeVisible()
+  await page.evaluate(
+    (id) => localStorage.setItem('tvhub.vod.history', JSON.stringify({ [id]: { time: 4 } })),
+    film,
+  )
+  await page.request.post('/api/viewer/logout', { headers })
+  page.on('dialog', (d) => d.accept())
+  await remove.click()
+  await expect(page.getByRole('alert')).toContainText('观看账号')
+  await expect(remove).toBeVisible()
+  await login()
+  await page.reload()
+  await remove.click()
+  await expect(page.locator('.library .empty')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.heading small')).toHaveText('0')
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('tvhub.vod.history')!))).toEqual({
+    [film]: { time: 4 },
+  })
+})
+
 test('电脑播放页保留操作说明和本机下载，隐藏手机下载入口', async ({ page }) => {
   await page.goto('/')
   const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
@@ -308,6 +402,24 @@ test('切换直播频道并查看节目单', async ({ page }) => {
   await expect(page.locator('.station.selected')).toContainText('山野频道')
 })
 
+test('删除直播观看记录不切台，方向键仍能在频道间移动', async ({ page }) => {
+  await page.goto('/')
+  await page.evaluate(() => localStorage.setItem('recent', JSON.stringify(['海湾频道', '山野频道'])))
+  await page.goto('/?view=2')
+  const stations = page.locator('.station')
+  await expect(stations).toHaveCount(2)
+  await expect(page.locator('.meta h1')).toHaveText('海湾频道')
+  await stations.first().press('ArrowDown')
+  await expect(stations.last()).toBeFocused()
+  page.once('dialog', (d) => d.accept())
+  await page.getByRole('button', { name: '删除「山野频道」的观看记录' }).click()
+  await expect(stations).toHaveCount(1)
+  await expect(page.locator('.meta h1')).toHaveText('海湾频道')
+  await page.reload()
+  await expect(stations).toHaveCount(1)
+  await expect(stations).toHaveText(/海湾频道/)
+})
+
 test('管理员登录和退出只使用当前临时实例', async ({ page, preview }) => {
   await page.goto('/admin')
   const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
@@ -521,9 +633,23 @@ phoneTest('管理员切换成人影片，刷新后保持设置并限制已有链
   await expect(posters).toHaveCount(1)
   await expect(page.getByLabel('精选影片')).toHaveCount(0)
   await posters.locator('.save').click()
+  await posters.locator('a').evaluate((link: HTMLAnchorElement) => {
+    const film = new URL(link.href).searchParams.get('film')!
+    const entry = { time: 10, duration: 30, at: Date.now(), label: '第1集', episode: 'n1', route: '1' }
+    localStorage.setItem('tvhub.vod.history', JSON.stringify({ [film]: entry }))
+  })
   await page.getByRole('button', { name: '全部', exact: true }).click()
   await expect(input).toHaveValue('')
   await expect(posters).toHaveCount(4)
+  await page.goto('/vod?view=2')
+  await expect(tab).toBeVisible()
+  await expect(posters).toHaveCount(0)
+  await tab.click()
+  await expect(posters).toContainText('分级测试样片')
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByTitle('删除观看记录').click()
+  await expect(posters).toHaveCount(0)
+  await expect(tab).toHaveAttribute('aria-pressed', 'true')
   await page.goto('/vod?view=1')
   await expect(tab).toBeVisible()
   await expect(posters).toHaveCount(0)

@@ -5,8 +5,10 @@ import { Worker } from 'node:worker_threads'
 import { dirname, join } from 'node:path'
 import { reader, type CatalogRequests, type CatalogResults } from './catalog-query.ts'
 import { initSearch } from './search-index.ts'
+import { isPlaybackWrite } from './maintenance.ts'
 
 export type Maintenance =
+  | { action: 'deleteProgress'; id: 0; viewer: string; film: string }
   | {
       action: 'progress'
       id: 0
@@ -137,7 +139,7 @@ export async function closeCatalog() {
   await Promise.all([current?.query.close(), current?.maintain.close(), current?.playback.close()])
 }
 export function maintenance(task: Maintenance, onPage?: (v: SyncProgress) => void) {
-  const writer = task.action === 'progress' || task.action === 'checked' ? pool?.playback : pool?.maintain
+  const writer = isPlaybackWrite(task) ? pool?.playback : pool?.maintain
   return writer?.run('maintain', task, onPage) as Promise<number> | undefined
 }
 const pending = new Map<string, Promise<unknown>>()
