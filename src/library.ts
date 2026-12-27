@@ -6,6 +6,7 @@ import { needsHistory, type SyncProgress } from './vod.ts'
 import { maintenance, type Maintenance } from './catalog.ts'
 import { applyMaintenance } from './maintenance.ts'
 import { probe, checkProgress } from './media.ts'
+import { withMedia } from './egress.ts'
 import { blockedHosts, openRemote, readBytes, reason } from './network.ts'
 
 // One process owns one library and its scheduler. Tests can also use openDatabase directly.
@@ -121,8 +122,19 @@ export function syncAll(force = false, kind?: 'vod' | 'live', keyword = '') {
 }
 const active =
   ' FROM live_streams s JOIN entries e ON e.stream=s.id JOIN sources o ON o.id=e.source WHERE o.enabled=1 '
-export const resolveStream = (id: number) =>
-  db.prepare('SELECT s.url' + active + ' AND s.id=?').get(id)?.url as string | undefined
+export function resolveLiveInfo(id: number) {
+  const row = db.prepare('SELECT s.url,e.name,o.title' + active + ' AND s.id=?').get(id)
+  if (row)
+    return {
+      url: String(row.url),
+      name: String(row.name),
+      line: String(row.title) + ' #' + id,
+      id,
+      mode: '直播',
+      key: 'l' + id,
+    }
+}
+export const resolveStream = (id: number) => resolveLiveInfo(id)?.url
 const queued = new Set<number>(),
   running = new Set<number>(),
   verifying = new Set<number>()
@@ -137,10 +149,10 @@ function frequent(id: number) {
 export function scheduleChecks(force = false, id?: number) {
   if (id && force && !running.has(id) && !verifying.has(id)) {
     queued.delete(id)
-    const url = resolveStream(id)
-    if (url && running.size < 8) {
+    const stream = resolveLiveInfo(id)
+    if (stream && running.size < 8) {
       running.add(id)
-      void run(id, url)
+      void run(stream)
       return
     }
   }
@@ -172,9 +184,11 @@ async function saveCheck(task: Extract<Maintenance, { action: 'checked' }>) {
     logEvent('检测', '保存线路结果失败 · ' + reason(e))
   }
 }
-async function run(id: number, url: string, freeHost?: () => void) {
+async function run(stream: NonNullable<ReturnType<typeof resolveLiveInfo>>, freeHost?: () => void) {
+  const { id, url, name, line } = stream
   try {
-    const r = await probe(url)
+    const info = { kind: '线路检测' as const, name, line }
+    const r = await withMedia(info, () => probe(url))
     running.delete(id)
     freeHost?.()
     freeHost = undefined
@@ -184,7 +198,7 @@ async function run(id: number, url: string, freeHost?: () => void) {
     await new Promise((resolve) =>
       setTimeout(resolve, Math.min(60000, Math.max(12000, r.window.target * 2200))),
     )
-    await checkProgress(r)
+    await withMedia(info, () => checkProgress(r))
     await saveCheck({
       action: 'checked',
       id,
@@ -221,16 +235,16 @@ function pump() {
   for (let i = 0; i < trials && queued.size && running.size < cap; i++) {
     const id = queued.values().next().value!
     queued.delete(id)
-    const url = resolveStream(id)
-    if (!url) continue
-    const host = new URL(url).hostname
+    const stream = resolveLiveInfo(id)
+    if (!stream) continue
+    const host = new URL(stream.url).hostname
     if ((busyHosts.get(host) || 0) >= 2 || (hostErrors.get(host)?.until || 0) > Date.now()) {
       queued.add(id)
       continue
     }
     running.add(id)
     busyHosts.set(host, (busyHosts.get(host) || 0) + 1)
-    void run(id, url, () => {
+    void run(stream, () => {
       const remaining = (busyHosts.get(host) || 1) - 1
       if (!remaining) busyHosts.delete(host)
       else busyHosts.set(host, remaining)

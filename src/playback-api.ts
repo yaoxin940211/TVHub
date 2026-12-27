@@ -1,52 +1,20 @@
 import express, { type Express } from 'express'
 import type { VideoCache } from './video-cache.ts'
-import { db, favorStream } from './library.ts'
+import { resolveLiveInfo, favorStream } from './library.ts'
 import { deviceName, feedback, logEvent, session } from './runtime.ts'
 import { measure } from './measure.ts'
+import { withMedia } from './egress.ts'
 import { reason } from './network.ts'
-import type { Route } from './vod.ts'
+import { resolveVodInfo } from './vod-api.ts'
 import type { PlaybackReport } from './phone-playback.ts'
 import { isPhonePlayback } from './shared/phone.ts'
 
 export function mediaInfo(path: unknown) {
   if (typeof path !== 'string') return
   const live = path.match(/^\/media\/(\d+)\.m3u8$/)
-  if (live) {
-    const row = db
-      .prepare(
-        `SELECT s.url,e.name,o.title FROM live_streams s JOIN entries e ON e.stream=s.id JOIN sources o ON e.source=o.id WHERE o.enabled=1 AND s.id=?`,
-      )
-      .get(Number(live[1]))
-    if (row)
-      return {
-        key: 'l' + live[1],
-        url: String(row.url),
-        name: String(row.name),
-        line: String(row.title) + ' #' + live[1],
-        mode: '直播',
-        id: Number(live[1]),
-      }
-  }
-  const vod = path.match(/^\/media\/v(\d+)-(\d+)-(\d+)\.(?:m3u8|mp4)$/)
-  if (vod) {
-    const row = db
-      .prepare(
-        `SELECT v.routes,v.name,v.source,s.title FROM vod_visible v JOIN sources s ON s.id=v.source WHERE v.id=? AND s.enabled=1`,
-      )
-      .get(Number(vod[1]))
-    if (row) {
-      const episode = (JSON.parse(String(row.routes)) as Route[])[Number(vod[2])]?.episodes[Number(vod[3])]
-      if (episode)
-        return {
-          key: 'v' + row.source,
-          url: episode.url,
-          name: row.name + ' · ' + episode.label,
-          line: String(row.title),
-          mode: '点播',
-          id: 0,
-        }
-    }
-  }
+  if (live) return resolveLiveInfo(Number(live[1]))
+  const vod = path.match(/^\/media\/(v\d+-\d+-\d+)\.(?:m3u8|mp4)$/)
+  if (vod) return resolveVodInfo(vod[1])
 }
 export function installPlayback(app: Express, cache: VideoCache, report?: PlaybackReport) {
   const api = express.Router()
@@ -73,7 +41,9 @@ export function installPlayback(app: Express, cache: VideoCache, report?: Playba
     probes++
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(deep ? 8500 : 4500)])
-      const result = await measure(info.url, signal, { live: !!info.id, cache, deep, force: deep })
+      const result = await withMedia({ kind: '测速', name: info.name, line: info.line }, () =>
+        measure(info.url, signal, { live: !!info.id, cache, deep, force: deep }),
+      )
       res.json(result)
     } catch (e) {
       if (!controller.signal.aborted) res.json({ ok: false, error: reason(e), ms: deep ? 8500 : 4500 })

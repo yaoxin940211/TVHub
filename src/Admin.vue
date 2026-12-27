@@ -25,6 +25,7 @@ import type { AdminOverview, Source, Store } from './shared/admin'
 import { defaultPhoneHours, maxPhoneHours, validPhoneHours } from './shared/phone'
 const CatalogRules = defineAsyncComponent(() => import('./CatalogRules.vue'))
 const Monitor = defineAsyncComponent(() => import('./Monitor.vue'))
+const Egress = defineAsyncComponent(() => import('./Egress.vue'))
 const SourceTransfer = defineAsyncComponent(() => import('./SourceTransfer.vue'))
 const transfer = ref<'import' | 'export'>()
 function finishTransfer(message: string) {
@@ -58,7 +59,7 @@ function suggest(s: Source, url: string) {
 const filter = ref(''),
   category = ref('全部'),
   page = ref(1),
-  view = ref(location.hash === '#runtime' ? '运行状态' : '直播源')
+  view = ref(location.hash === '#egress' ? '出口监控' : location.hash === '#runtime' ? '运行状态' : '直播源')
 const single = computed(
   () => new Set(channels.value.filter((c) => c.lines.filter(good).length === 1).map((c) => c.name)),
 )
@@ -125,7 +126,11 @@ const {
 function selectView(name: string, store?: number) {
   storeId.value = store
   view.value = name
-  window.history.replaceState(null, '', name === '运行状态' ? '/admin#runtime' : '/admin')
+  window.history.replaceState(
+    null,
+    '',
+    name === '出口监控' ? '/admin#egress' : name === '运行状态' ? '/admin#runtime' : '/admin',
+  )
   importResult.value = adultNotice.value = cacheNotice.value = phoneNotice.value = error.value = ''
 }
 const used = computed(() => {
@@ -313,7 +318,12 @@ onMounted(() => {
   document.title = 'TVHub · 管理后台'
   void load()
   timer = window.setInterval(() => {
-    if (!upgradeTarget.value && logged.value && !document.hidden && view.value !== '运行状态') {
+    if (
+      !upgradeTarget.value &&
+      logged.value &&
+      !document.hidden &&
+      !['运行状态', '出口监控'].includes(view.value)
+    ) {
       void load()
       if (state.value.updating.length || stores.value.some((s) => s.scanning)) void refresh()
     }
@@ -394,7 +404,10 @@ onUnmounted(() => {
           </button>
         </div>
       </section>
-      <div class="metrics" v-if="!['片库设置', '缓存设置', '运行状态', '客户端', '多仓订阅'].includes(view)">
+      <div
+        class="metrics"
+        v-if="!['片库设置', '缓存设置', '运行状态', '出口监控', '客户端', '多仓订阅'].includes(view)"
+      >
         <section v-for="s in stats" :key="s[0]" class="panel">
           <span>{{ s[0] }}</span><b>{{ s[1] }}</b>
         </section>
@@ -411,6 +424,7 @@ onUnmounted(() => {
               '片库设置',
               '缓存设置',
               '运行状态',
+              '出口监控',
             ]"
             :key="v"
             @click="selectView(v)"
@@ -614,6 +628,7 @@ onUnmounted(() => {
         </div>
       </section>
       <Monitor v-else-if="view === '运行状态'" :api="api" />
+      <Egress v-else-if="view === '出口监控'" :api="api" />
       <Clients v-else-if="view === '客户端'" v-bind="clientSettings" @changed="load" />
       <div class="panel tablewrap" v-else-if="view !== '线路检测'">
         <table>

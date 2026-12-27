@@ -1,4 +1,6 @@
 import { shareMedia } from './shared-fetch.ts'
+import { withMedia } from './egress.ts'
+import type { Subject } from './shared/egress.ts'
 import { ffprobe } from './ffmpeg.ts'
 import { meter } from './traffic.ts'
 import { warmed } from './measure.ts'
@@ -153,14 +155,17 @@ export function playlistSeconds(text: string) {
   return Number.isFinite(seconds) ? seconds : 0
 }
 // Only issue short-lived references for resources in a registered channel's playlist.
+type Source = string | { url: string; name: string; line: string } | undefined
+const address = (source: Source) => (typeof source === 'string' ? source : source?.url)
 export function installMedia(
   app: Express,
-  resolve: (id: number) => string | undefined,
-  vod: (key: string) => string | undefined,
+  resolve: (id: number) => Source,
+  vod: (key: string) => Source,
   live?: (id: string) => string[],
   fetchMedia = openMedia,
   cache?: VideoCache,
   playbackFile?: (key: string, req: MediaRequest, res: MediaResponse) => string | undefined,
+  channelName?: (id: string) => string | undefined,
 ) {
   const secret = randomBytes(32)
   const vodGet = meter(fetchMedia, 'vod')
@@ -176,20 +181,23 @@ export function installMedia(
       manifest: boolean
       expires: number
       onDemand: boolean
+      info: Subject
       source?: string
       cacheable: boolean
     }
   >()
-  function link(url: string, manifest: boolean, onDemand: boolean, source?: string, cacheable = false) {
+  function link(url: string, manifest: boolean, info: Subject, source?: string, cacheable = false) {
+    const onDemand = info.kind === '点播'
     // HLS clients compare overlapping segment URLs when refreshing a live window.
     const key = createHmac('sha256', secret)
-      .update((onDemand ? 'vod' : 'live') + (manifest ? 'm' : cacheable ? 'v' : 's') + url)
+      .update(JSON.stringify([info.kind, info.name, info.line, manifest, cacheable, url]))
       .digest('base64url')
     refs.delete(key)
     refs.set(key, {
       url,
       manifest,
       onDemand,
+      info,
       cacheable,
       source: manifest ? source : undefined,
       expires: Date.now() + (manifest || onDemand ? 86400000 : 300000),
@@ -209,13 +217,14 @@ export function installMedia(
   >()
   app.get('/live/:id.m3u8', async (req, res) => {
     const urls = live?.(req.params.id) || []
+    const info: Subject = { kind: '直播', name: channelName?.(req.params.id) || '电视直播', line: 'M3U' }
     const cancel = new AbortController()
     res.on('close', () => cancel.abort())
     trackStream(
       req.socket.remoteAddress || '',
       deviceName(req.get('User-Agent') || ''),
       '直播',
-      '电视直播',
+      info.name,
       'M3U',
     )
     const client =
@@ -232,14 +241,14 @@ export function installMedia(
       try {
         const winner = await Promise.any(
           batch.map(async (url) => {
-            const remote = await liveGet(url, signal)
+            const remote = await withMedia(info, () => liveGet(url, signal))
             const text = (await readBytes(remote, playlistLimit)).toString()
             const window = /^#EXT-X-STREAM-INF:/m.test(text) ? undefined : windowState(text)
             const same = window && fixed?.url === url && fixed.window && !advanced(fixed.window, window)
             const advancedAt = same ? fixed!.advancedAt : Date.now()
             if (window && same && Date.now() - advancedAt > Math.max(18000, window.target * 3500))
               throw Error('直播清单停止更新')
-            const body = rewrite(text, remote.url, (u, m) => link(u, m, false))
+            const body = rewrite(text, remote.url, (u, m) => link(u, m, info))
             return { url, body, window, advancedAt }
           }),
         )
@@ -280,20 +289,35 @@ export function installMedia(
       return
     }
     const key = requested.replace(/\.(?:m3u8|mp4|ts|m4s|aac)$/, '')
-    const entry = /^v\d+-\d+-\d+$/.test(key) ? vod(key) : undefined
+    const onDemand = /^v\d+-\d+-\d+$/.test(key)
+    const root = onDemand ? vod(key) : /^\d+$/.test(key) ? resolve(+key) : undefined
+    const entry = onDemand ? address(root) : undefined
     const mp4 = !!entry && /\.mp4(?:\?|$)/i.test(entry)
-    const item = entry
-      ? { url: entry, manifest: !mp4, onDemand: true, cacheable: mp4, source: '/media/' + key + '.m3u8' }
-      : /^\d+$/.test(key)
-        ? { url: resolve(+key), manifest: true, onDemand: false, cacheable: false, source: undefined }
-        : refs.get(key)
+    const info: Subject = {
+      kind: onDemand ? '点播' : '直播',
+      name:
+        typeof root === 'object'
+          ? root.name
+          : res.locals.playbackTitle || (onDemand ? '影视点播' : '电视直播'),
+      line: typeof root === 'object' ? root.line : res.locals.playbackSource || '网页 / 客户端',
+    }
+    const item = root
+      ? {
+          url: address(root),
+          info,
+          manifest: !mp4,
+          onDemand,
+          cacheable: mp4,
+          source: onDemand ? '/media/' + key + '.m3u8' : undefined,
+        }
+      : refs.get(key)
     if (!item?.url) return res.sendStatus(404)
     trackStream(
       req.socket.remoteAddress || '',
       deviceName(req.get('User-Agent') || ''),
-      item.onDemand ? '点播' : '直播',
-      res.locals.playbackTitle || (item.onDemand ? '影视点播' : '电视直播'),
-      res.locals.playbackSource || (res.locals.infuseFile ? 'Emby' : '网页 / 客户端'),
+      item.info.kind,
+      res.locals.playbackTitle || item.info.name,
+      res.locals.playbackSource || item.info.line,
     )
     const ctrl = new AbortController()
     res.on('close', () => ctrl.abort())
@@ -303,10 +327,12 @@ export function installMedia(
     ])
     try {
       if (entry && !mp4 && res.locals.infuseFile) {
-        const sent = await readTs(req, res, entry, ctrl.signal, (seconds) => {
-          if (item.source) lengths.set(item.source, seconds)
-          if (lengths.size > 2000) lengths.delete(lengths.keys().next().value!)
-        })
+        const sent = await withMedia(item.info, () =>
+          readTs(req, res, entry, ctrl.signal, (seconds) => {
+            if (item.source) lengths.set(item.source, seconds)
+            if (lengths.size > 2000) lengths.delete(lengths.keys().next().value!)
+          }),
+        )
         if (sent) return
       }
       const range = req.headers.range
@@ -321,10 +347,12 @@ export function installMedia(
             : liveGet
       const r =
         (item.manifest && warmed(item.url, !item.onDemand)) ||
-        (await get(
-          item.url,
-          signal,
-          !item.manifest && range && /^bytes=\d*-\d*$/.test(range) ? range : undefined,
+        (await withMedia(item.info, () =>
+          get(
+            item.url!,
+            signal,
+            !item.manifest && range && /^bytes=\d*-\d*$/.test(range) ? range : undefined,
+          ),
         ))
       res.set('Cache-Control', 'no-store')
       if (item.manifest) {
@@ -333,10 +361,10 @@ export function installMedia(
         const parts: string[] = []
         const out = rewrite(text, r.url, (url, manifest, segment) => {
           if (vodList && segment) parts.push(url)
-          return link(url, manifest, item.onDemand, item.source, vodList && segment)
+          return link(url, manifest, item.info, item.source, vodList && segment)
         })
         if (cache && item.source && parts.length && !/^#EXT-X-(?:KEY|BYTERANGE):/m.test(text)) {
-          const root = entry || vod(item.source.slice(7).replace(/\.m3u8$/, ''))
+          const root = entry || address(vod(item.source.slice(7).replace(/\.m3u8$/, '')))
           if (root) cache.remember(root, parts, /^#EXT-X-MAP:/m.test(text) ? parts[0] : '')
         }
         if (item.source) {

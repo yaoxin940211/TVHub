@@ -1,5 +1,6 @@
 import express, { type Express } from 'express'
 import { randomUUID } from 'node:crypto'
+import { withMedia } from './egress.ts'
 import { existsSync, mkdirSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { basename, dirname, join, resolve, delimiter } from 'node:path'
@@ -199,44 +200,55 @@ export function installDownloads(
         Object.assign(job, withoutUrl(item))
         save(job)
         try {
-          const size = await run(
-            item.url,
-            work,
-            file,
-            controller.signal,
-            (progress, received) => {
-              Object.assign(job, progress)
-              const elapsed = Date.now() - at
-              if (elapsed >= 750) {
-                job.speed = Math.max(0, Math.round(((received - last) * 1000) / elapsed))
-                at = Date.now()
-                last = received
-              }
-              if (progress.merging) update(job, 'merging')
-            },
-            undefined,
+          const size = await withMedia(
             {
-              id: job.id,
-              cache,
-              allowIdentity: true,
-              verify: true,
-              planned: (seconds, size) => {
-                if (
-                  seconds &&
-                  job.duration &&
-                  Math.abs(seconds - job.duration) > Math.max(10, job.duration * 0.05)
-                )
-                  throw Error('时长发生明显变化，请重新选择版本')
-                if (seconds) job.duration = seconds
-                job.size = size
-                save(job)
-              },
-              verified: (v) => {
-                if (job.duration && Math.abs(v.duration - job.duration) > Math.max(10, job.duration * 0.05))
-                  throw Error('成片与原任务时长不符，请重新选择版本')
-                job.verified = v
-              },
+              kind: '电脑下载',
+              name: item.name + ' · ' + item.label,
+              line: '#' + item.source + ' · ' + item.code,
             },
+            () =>
+              run(
+                item.url,
+                work,
+                file,
+                controller.signal,
+                (progress, received) => {
+                  Object.assign(job, progress)
+                  const elapsed = Date.now() - at
+                  if (elapsed >= 750) {
+                    job.speed = Math.max(0, Math.round(((received - last) * 1000) / elapsed))
+                    at = Date.now()
+                    last = received
+                  }
+                  if (progress.merging) update(job, 'merging')
+                },
+                undefined,
+                {
+                  id: job.id,
+                  cache,
+                  allowIdentity: true,
+                  verify: true,
+                  planned: (seconds, size) => {
+                    if (
+                      seconds &&
+                      job.duration &&
+                      Math.abs(seconds - job.duration) > Math.max(10, job.duration * 0.05)
+                    )
+                      throw Error('时长发生明显变化，请重新选择版本')
+                    if (seconds) job.duration = seconds
+                    job.size = size
+                    save(job)
+                  },
+                  verified: (v) => {
+                    if (
+                      job.duration &&
+                      Math.abs(v.duration - job.duration) > Math.max(10, job.duration * 0.05)
+                    )
+                      throw Error('成片与原任务时长不符，请重新选择版本')
+                    job.verified = v
+                  },
+                },
+              ),
           )
           job.bytes = size
           job.retries = 0

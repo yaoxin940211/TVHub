@@ -58,6 +58,9 @@ function channels() {
   )
 }
 let routing: { expires: number; list: Map<string, Channel> } | undefined
+export function liveName(id: string) {
+  return routing?.list.get(id)?.name
+}
 export function liveUrls(id: string) {
   if (!routing || routing.expires <= Date.now()) {
     routing = { expires: Date.now() + 4000, list: new Map(channels().map((c) => [c.id, c])) }

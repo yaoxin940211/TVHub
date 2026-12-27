@@ -9,6 +9,8 @@ import { installPlayback } from './playback-api.ts'
 import { installMonitor } from './monitor.ts'
 import { createUpdateChecker, installUpgrade } from './updates.ts'
 import { installRuntime } from './runtime.ts'
+import { openEgress } from './egress.ts'
+import { mediaPorts } from './outbound-ports.ts'
 import { startCatalog, readCatalog, maintenance, setCatalogPressure } from './catalog.ts'
 import express from 'express'
 import { clientAccess, publishedHost } from './local-host.ts'
@@ -27,19 +29,19 @@ import {
   invalidateGuide,
   catalog,
   guide,
-  resolveStream,
+  resolveLiveInfo,
 } from './library.ts'
 import { VideoCache } from './video-cache.ts'
 import { installMedia } from './media.ts'
 import { checkUrl, reason } from './network.ts'
 import { parseList } from './parse.ts'
 import { installAuth } from './auth.ts'
-import { installVod, resolveVod } from './vod-api.ts'
+import { installVod, resolveVodInfo } from './vod-api.ts'
 import { installPhoneDownloads } from './phone-downloads.ts'
 import { phoneRetentionHours } from './phone-retention.ts'
 import { maxPhoneHours, validPhoneHours } from './shared/phone.ts'
 import { installDownloads } from './downloads.ts'
-import { installIptv, liveUrls } from './iptv.ts'
+import { installIptv, liveUrls, liveName } from './iptv.ts'
 import { installViewers, viewers } from './viewers.ts'
 import { installEmby } from './emby.ts'
 
@@ -96,6 +98,9 @@ export function createService(port: number, localOnly: boolean, development = fa
   )
   app.get('/api/guide', (req, res) => res.json(guide(String(req.query.name))))
   installAuth(app)
+  const ranges = mediaPorts && [mediaPorts.primary, mediaPorts.fallback].map((p) => p.first + '-' + p.last)
+  const egress = openEgress(app, 'data/egress.db', ranges)
+  server.once('close', egress.close)
   const stores = new StoreSubscriptions(db, syncSource)
   server.once('close', () => stores.close())
   app.post('/api/admin/stores', (req, res) => {
@@ -284,12 +289,13 @@ export function createService(port: number, localOnly: boolean, development = fa
   installIptv(app)
   const serveMedia = installMedia(
     app,
-    resolveStream,
-    resolveVod,
+    resolveLiveInfo,
+    resolveVodInfo,
     liveUrls,
     undefined,
     videoCache,
     local.playbackFile,
+    liveName,
   )
   installEmby(app, serverId, serveMedia, local.savedPaths, local.report)
   if (!development) {
