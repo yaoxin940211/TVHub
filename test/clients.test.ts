@@ -508,6 +508,50 @@ test('局域网订阅和跨客户端播放', async (t) => {
     assert.equal((await get('/api/vod/' + film)).routes[1].episodes[0].local, undefined)
     assert.match(await (await call(path)).text(), /EXTM3U/)
   })
+  await t.test('删除观看记录只清除当前账号指定影片的全部分集进度', async (t) => {
+    const web = async (username: string, pass: string) =>
+      (await call('/api/viewer/login', { username, password: pass })).headers.get('set-cookie')!.split(';')[0]
+    const home = await web('home', password('viewer'))
+    const guest = await web('guest', 'test-pass-123')
+    const film = String(db.prepare("SELECT film FROM vod_titles WHERE name='测试剧'").get()!.film)
+    const movie = String(db.prepare("SELECT film FROM vod_titles WHERE name='测试电影'").get()!.film)
+    const save = async (cookie: string, viewer: string, film: string, episode: string) => {
+      const data = { viewer, film, episode, time: 15, duration: 100 }
+      assert.equal((await call('/api/viewer/progress', data, '', cookie)).status, 204)
+    }
+    await save(home, a.User.Id, film, 'n1')
+    await save(home, a.User.Id, film, 'n2')
+    await save(home, a.User.Id, movie, 'main')
+    t.after(() => {
+      db.prepare('DELETE FROM viewer_progress WHERE viewer=?').run(other.User.Id)
+    })
+    await save(guest, other.User.Id, film, 'n1')
+    const path = '/api/viewer/history/delete'
+    const data = { viewer: a.User.Id, film }
+    assert.equal((await call(path, data)).status, 401)
+    assert.equal((await call(path, data, '', guest)).status, 400)
+    assert.equal((await call(path, { ...data, film: '' }, '', home)).status, 400)
+    const rejected: Record<string, string>[] = [{}, { 'X-TVHub': '1', Origin: 'http://example.org' }]
+    for (const headers of rejected) {
+      const response = await fetch(base + path, {
+        method: 'POST',
+        headers: { ...headers, cookie: home, 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      })
+      assert.equal(response.status, 403)
+    }
+    const count = () =>
+      db.prepare('SELECT count(*) n FROM viewer_progress WHERE viewer=? AND film=?').get(a.User.Id, film)!.n
+    assert.equal(count(), 2)
+    const result = await call(path, data, '', home)
+    assert.equal(result.status, 200)
+    assert.deepEqual(Object.keys((await result.json()).history), [movie])
+    assert.equal(count(), 0)
+    const history = async (cookie: string) =>
+      (await (await call('/api/viewer/history', undefined, '', cookie)).json()).history
+    assert.deepEqual(Object.keys(await history(home)), [movie])
+    assert.equal((await history(guest))[film].time, 15)
+  })
   await t.test('重置密码和删除账号即时撤销会话', async () => {
     await account({ action: 'reset', id: a.User.Id, password: 'new-pass-123' })
     assert.equal((await call('/Users/Me', undefined, a.AccessToken)).status, 401)

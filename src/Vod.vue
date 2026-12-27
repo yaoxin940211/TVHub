@@ -2,9 +2,18 @@
 import { mobileControls } from './client'
 import { local } from './transfer-client'
 import { ref, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue'
-import { Play, Search, X, ChevronLeft, ChevronRight, Heart, Film as FilmIcon, Layers } from '@lucide/vue'
-import { historyList, position } from './vod-client'
-import { loadViewer, viewer } from './vod-client'
+import {
+  Play,
+  Search,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Heart,
+  Film as FilmIcon,
+  Layers,
+  Trash2,
+} from '@lucide/vue'
+import { deleteHistory, historyList, loadViewer, position, viewer, type Film } from './vod-client'
 import { useVodLibrary } from './use-vod-library'
 import VodCarousel from './VodCarousel.vue'
 const ready = ref(false),
@@ -62,14 +71,35 @@ const {
   jump,
   q,
 } = useVodLibrary(props, params, film)
-async function refreshHistory() {
-  if (film || !ready.value || !viewer.value || document.hidden) return
+const historyBusy = ref(false)
+const historyError = ref('')
+async function removeHistory(item: Film) {
+  const owner = viewer.value ? '账号「' + viewer.value.name + '」' : '此浏览器'
+  if (historyBusy.value || !confirm('删除' + owner + '中《' + item.name + '》的观看记录和所有分集进度？'))
+    return
+  historyBusy.value = true
+  historyError.value = ''
   try {
-    await loadViewer()
+    history.value = await deleteHistory(item.film)
+    await load()
+  } catch (e) {
+    historyError.value =
+      e instanceof Error && !(e instanceof TypeError) ? e.message : '删除观看记录失败，请稍后重试'
+  } finally {
+    historyBusy.value = false
+  }
+}
+async function refreshHistory() {
+  if (film || !ready.value || historyBusy.value || document.hidden) return
+  historyBusy.value = true
+  try {
+    if (viewer.value) await loadViewer()
     history.value = historyList()
-    if (props.view === 2) void load()
+    if (props.view === 2) await load()
   } catch {
     loginError.value = '暂时无法更新观看进度'
+  } finally {
+    historyBusy.value = false
   }
 }
 onMounted(async () => {
@@ -178,6 +208,7 @@ onBeforeUnmount(() => {
           </select>
         </div>
       </div>
+      <p v-if="historyError" class="alert" role="alert">{{ historyError }}</p>
       <p class="alert" v-if="error">{{ error }} <button @click="load">重试</button></p>
       <div class="posters" v-if="items.length">
         <section class="poster" v-for="item in items" :key="item.film">
@@ -216,6 +247,16 @@ onBeforeUnmount(() => {
             :title="liked.includes(item.film) ? '取消收藏' : '收藏'"
           >
             <Heart :size="16" :fill="liked.includes(item.film) ? 'currentColor' : 'none'" />
+          </button>
+          <button
+            v-if="view === 2"
+            class="save remove-history"
+            title="删除观看记录"
+            :aria-label="'删除《' + item.name + '》的观看记录'"
+            :disabled="historyBusy"
+            @click="removeHistory(item)"
+          >
+            <Trash2 :size="16" />
           </button>
         </section>
       </div>
@@ -434,6 +475,9 @@ onBeforeUnmount(() => {
 .save {
   right: 10px;
   padding: 7px;
+}
+.remove-history {
+  margin-top: 38px;
 }
 .cover i {
   position: absolute;

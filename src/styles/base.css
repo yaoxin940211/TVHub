@@ -51,6 +51,9 @@ button:disabled {
   cursor: default;
   opacity: 0.5;
 }
+.remove-history:is(:hover, :focus-visible) {
+  color: #ff9292;
+}
 svg {
   flex-shrink: 0;
 }
