@@ -163,6 +163,52 @@ test('管理员登录和退出只使用当前临时实例', async ({ page, previ
   await expect(page.getByRole('heading', { name: '管理员登录' })).toBeVisible()
 })
 
+test('管理员添加多仓订阅，识别已有点播源并自动同步新直播列表', async ({ page, preview }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const endpoint = '/api/admin/stores'
+  const headers = { 'X-TVHub': '1' }
+  const data = { action: 'add', address: 'https://media.tvhub.test/stores.json' }
+  expect((await page.request.post(endpoint, { headers, data })).status()).toBe(401)
+  await page.goto('/admin')
+  const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('登录').click()
+  await button('多仓订阅').click()
+  expect((await page.request.post(endpoint, { data })).status()).toBe(403)
+  expect(
+    (
+      await page.request.post(endpoint, { headers: { ...headers, Origin: 'http://external.test' }, data })
+    ).status(),
+  ).toBe(403)
+  await button('添加多仓订阅').click()
+  await page.getByLabel('多仓名称').fill('家庭订阅')
+  await page.getByLabel('订阅地址').fill(data.address)
+  await button('保存').click()
+  await expect(page.getByText('上次扫描新增 1 个来源')).toBeVisible()
+  await expect(button('点播源 1')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await button('直播源 1').click()
+  const row = page.getByRole('row').filter({ hasText: '多仓测试频道' })
+  await expect(page.getByRole('row')).toHaveCount(2)
+  await expect(button('查看全部直播源')).toBeVisible()
+  await expect(row).toContainText('多仓 · 家庭订阅')
+  await expect(row.getByRole('cell', { name: '1', exact: true })).toBeVisible()
+  await button('多仓订阅').click()
+  await button('停用').click()
+  await expect(button('立即扫描')).toBeDisabled()
+  page.once('dialog', (dialog) => dialog.accept())
+  await button('删除多仓订阅 家庭订阅').click()
+  await expect(page.getByText(/暂无订阅/)).toBeVisible()
+  await button('直播源').click()
+  await expect(row).toBeVisible()
+  page.once('dialog', (dialog) => dialog.accept())
+  await row.getByTitle('删除').click()
+  await expect(row).toHaveCount(0)
+})
+
 test('手机下载完成并关闭页面后，其他设备直读成片，暂停和拖动仍保持播放', async ({
   page,
   browser,

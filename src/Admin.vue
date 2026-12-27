@@ -19,10 +19,11 @@ import { state, channels, refresh, time, good, available, full } from './client'
 import Clients from './Clients.vue'
 import { labelQuality } from './quality'
 import { useUpdates } from './use-updates'
-import type { AdminOverview, Source } from './shared/admin'
+import type { AdminOverview, Source, Store } from './shared/admin'
 import { defaultPhoneHours, maxPhoneHours, validPhoneHours } from './shared/phone'
 const Monitor = defineAsyncComponent(() => import('./Monitor.vue'))
 const clientSettings = ref({ users: [] as { id: string; name: string }[], lan: [] as string[], port: 3000 })
+const stores = ref<Store[]>([])
 const sources = ref<Source[]>([]),
   logged = ref(false),
   loading = ref(true),
@@ -66,8 +67,25 @@ const rows = computed(() =>
 const count = computed(() => Math.max(1, Math.ceil(rows.value.length / 20)))
 const keyword = ref('')
 const collected = ref('')
+const isStore = computed(() => view.value === '多仓订阅')
 const isVod = computed(() => view.value === '点播源')
+const storeId = ref<number>()
+const selectedStore = computed(() => stores.value.find((s) => s.id === storeId.value))
+const storeNames = computed(() => {
+  const names = new Map<number, string[]>()
+  for (const store of stores.value)
+    for (const id of store.sources) {
+      if (!names.has(id)) names.set(id, [])
+      names.get(id)!.push(store.title)
+    }
+  return names
+})
 const visibleSources = computed(() => sources.value.filter((s) => (s.kind === 'vod') === isVod.value))
+const filteredSources = computed(() => {
+  if (!selectedStore.value) return visibleSources.value
+  const ids = new Set(selectedStore.value.sources)
+  return visibleSources.value.filter((s) => ids.has(s.id))
+})
 const syncing = computed(() => visibleSources.value.some((s) => state.value.updating.includes(s.id)))
 const paged = computed(() => rows.value.slice((page.value - 1) * 20, page.value * 20))
 const vodStats = ref<{ titles: number; multiple: number; indexed?: boolean }>({ titles: 0, multiple: 0 })
@@ -91,7 +109,8 @@ const {
   reload,
   checkUpdates,
 } = useUpdates(api)
-function selectView(name: string) {
+function selectView(name: string, store?: number) {
+  storeId.value = store
   view.value = name
   window.history.replaceState(null, '', name === '运行状态' ? '/admin#runtime' : '/admin')
   importResult.value = cacheNotice.value = phoneNotice.value = error.value = ''
@@ -172,6 +191,7 @@ async function load() {
     logged.value = true
     local.value = data.local
     if (!checking.value) updates.value = data.updates
+    stores.value = data.stores || []
     sources.value = data.sources
     guides.value = data.guides || []
     clientSettings.value = { users: data.viewers, lan: data.lan, port: data.port }
@@ -191,10 +211,31 @@ async function load() {
 }
 function open(name = '') {
   error.value = address.value = title.value = current.value = password.value = ''
-  kind.value = isVod.value ? 'vod' : 'list'
+  kind.value = isStore.value ? 'store' : isVod.value ? 'vod' : 'list'
   dialog.value = name
 }
+async function manageStore(action: string, id?: number) {
+  if (action === 'remove' && !confirm('删除多仓订阅？已导入的来源会保留并继续独立同步。')) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api(
+      'stores',
+      action === 'add' ? { action, title: title.value, address: address.value } : { action, id },
+    )
+    if (action === 'add') {
+      open()
+      selectView('多仓订阅')
+    }
+    await load()
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    busy.value = false
+  }
+}
 async function run(action: string, id?: number) {
+  if (action === 'add' && kind.value === 'store') return manageStore('add')
   if (action === 'remove' && !confirm('删除该来源和仅属于它的片目或频道？')) return
   error.value = ''
   busy.value = true
@@ -222,6 +263,7 @@ async function run(action: string, id?: number) {
         kind.value === 'batch'
           ? '已添加 ' + result.added + ' 个来源，跳过 ' + result.skipped + ' 个已有来源'
           : '已添加来源'
+    if (action === 'add') storeId.value = undefined
     if (['login', 'add'].includes(action)) open()
     if (action === 'collect') collected.value = keyword.value.trim()
     await Promise.all([load(), refresh()])
@@ -245,7 +287,7 @@ onMounted(() => {
   timer = window.setInterval(() => {
     if (!upgradeTarget.value && logged.value && !document.hidden && view.value !== '运行状态') {
       void load()
-      if (state.value.updating.length) void refresh()
+      if (state.value.updating.length || stores.value.some((s) => s.scanning)) void refresh()
     }
   }, 5000)
 })
@@ -324,7 +366,7 @@ onUnmounted(() => {
           </button>
         </div>
       </section>
-      <div class="metrics" v-if="!['缓存设置', '运行状态', '客户端'].includes(view)">
+      <div class="metrics" v-if="!['缓存设置', '运行状态', '客户端', '多仓订阅'].includes(view)">
         <section v-for="s in stats" :key="s[0]" class="panel">
           <span>{{ s[0] }}</span><b>{{ s[1] }}</b>
         </section>
@@ -332,7 +374,7 @@ onUnmounted(() => {
       <div class="row tools">
         <div class="actions">
           <button
-            v-for="v in ['直播源', '线路检测', '点播源', '客户端', '缓存设置', '运行状态']"
+            v-for="v in ['直播源', '线路检测', '点播源', '多仓订阅', '客户端', '缓存设置', '运行状态']"
             :key="v"
             @click="selectView(v)"
             :class="{ teal: v === view }"
@@ -340,9 +382,16 @@ onUnmounted(() => {
             {{ v }}
           </button>
         </div>
-        <div class="actions" v-if="view === '直播源' || isVod">
+        <div class="actions" v-if="selectedStore">
+          <span class="sub">来自 {{ selectedStore.title }}</span>
+          <button @click="storeId = undefined">查看全部{{ view }}</button>
+        </div>
+        <div class="actions" v-else-if="view === '直播源' || isVod">
           <button @click="run('sync')" :disabled="syncing || busy"><RefreshCw :size="16" />全部同步</button
           ><button class="primary" @click="open('添加来源')"><Plus :size="17" />添加来源</button>
+        </div>
+        <div class="actions" v-else-if="isStore">
+          <button class="primary" @click="open('添加多仓订阅')"><Plus :size="17" />添加多仓订阅</button>
         </div>
         <div class="actions" v-else-if="view === '线路检测'">
           <button @click="run('check')" :disabled="!!state.pending || busy">
@@ -352,7 +401,7 @@ onUnmounted(() => {
       </div>
       <p class="teal" role="status" v-if="importResult && !dialog">{{ importResult }}</p>
       <p class="alert" v-if="error && !dialog">{{ error }}</p>
-      <form class="collect" v-if="isVod" @submit.prevent="run('collect')">
+      <form class="collect" v-if="isVod && !selectedStore" @submit.prevent="run('collect')">
         <input v-model="keyword" placeholder="输入片名补采历史影片" maxlength="80" required /><button
           class="primary"
           :disabled="syncing || busy || !keyword.trim()"
@@ -429,6 +478,57 @@ onUnmounted(() => {
           <span class="teal" role="status" v-if="phoneNotice">{{ phoneNotice }}</span>
         </form>
       </section>
+      <section v-else-if="isStore" class="panel stores">
+        <h2>多仓订阅</h2>
+        <p class="sub">
+          每 6 小时检查一次 TVBox
+          配置。通过验证的新来源会自动加入点播源或直播源，停用或删除多仓不会影响已导入的来源。
+        </p>
+        <p v-if="!stores.length" class="empty">暂无订阅。点击“添加多仓订阅”，粘贴多仓或单仓配置地址。</p>
+        <div class="store" v-for="store in stores" :key="store.id">
+          <div class="row">
+            <strong :title="store.address">{{ store.title }}</strong>
+            <div class="actions">
+              <button
+                :disabled="busy || !store.enabled || store.scanning"
+                @click="manageStore('sync', store.id)"
+              >
+                <RefreshCw :size="15" />{{ store.scanning ? '扫描中' : '立即扫描' }}
+              </button>
+              <button :disabled="busy" @click="manageStore('toggle', store.id)">
+                {{ store.enabled ? '停用' : '启用' }}
+              </button>
+              <button
+                :disabled="busy"
+                :aria-label="'删除多仓订阅 ' + store.title"
+                @click="manageStore('remove', store.id)"
+              >
+                <Trash2 :size="15" />
+              </button>
+            </div>
+          </div>
+          <p class="sub">{{ store.address }}</p>
+          <div class="actions">
+            <button class="teal" @click="selectView('点播源', store.id)" :disabled="!store.vod">
+              点播源 {{ store.vod }}
+            </button>
+            <button class="teal" @click="selectView('直播源', store.id)" :disabled="!store.live">
+              直播源 {{ store.live }}
+            </button>
+            <span class="sub" role="status">{{
+              !store.enabled
+                ? '已停用'
+                : store.scanning
+                  ? '正在读取配置并验证来源…'
+                  : store.updated
+                    ? '上次扫描新增 ' + store.added + ' 个来源'
+                    : '等待扫描'
+            }}</span>
+            <span v-if="store.updated" class="sub">{{ new Date(store.updated).toLocaleString() }}</span>
+          </div>
+          <p v-if="store.message && !store.scanning" class="bad sub">{{ store.message }}</p>
+        </div>
+      </section>
       <Monitor v-else-if="view === '运行状态'" :api="api" />
       <Clients v-else-if="view === '客户端'" v-bind="clientSettings" @changed="load" />
       <div class="panel tablewrap" v-else-if="view !== '线路检测'">
@@ -445,9 +545,12 @@ onUnmounted(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="s in visibleSources" :key="s.id">
+            <tr v-for="s in filteredSources" :key="s.id">
               <td class="title" :title="s.address">
                 {{ s.title }}
+                <div v-if="storeNames.has(s.id)" class="sub origin">
+                  多仓 · {{ storeNames.get(s.id)?.join('、') }}
+                </div>
                 <div v-for="(hint, i) in guides.filter((g) => g.source === s.id)" :key="hint.address">
                   <button class="teal" :title="hint.address" @click="suggest(s, hint.address)">
                     添加推荐节目单 {{ i + 1 }}
@@ -604,7 +707,7 @@ onUnmounted(() => {
                 placeholder="至少 10 位，保存后需要重新登录" /></label
           ></template>
           <template v-else>
-            <label
+            <label v-if="!isStore"
               >来源类型<select v-model="kind" @change="address = ''">
                 <option value="vod" v-if="isVod">苹果 CMS V10 JSON 接口</option>
                 <template v-else>
@@ -612,10 +715,20 @@ onUnmounted(() => {
                   <option value="inline">手动输入或上传 M3U / TXT</option>
                   <option value="epg">XMLTV 节目单</option>
                 </template>
+                <option value="store">TVBox 多仓订阅</option>
                 <option v-if="vodStats.indexed !== undefined" value="batch">批量导入订阅地址</option>
               </select></label
             >
-            <label v-if="kind !== 'batch'">来源名称<input v-model="title" required maxlength="80" /></label>
+            <template v-if="kind === 'store'">
+              <label>多仓名称<input v-model="title" maxlength="80" placeholder="可选，默认使用域名" /></label>
+              <p class="sub">
+                保存后自动扫描并同步苹果 CMS 点播接口和 M3U / TXT
+                直播列表。仅添加可信且有权使用的订阅，不运行第三方插件。
+              </p>
+            </template>
+            <label v-else-if="kind !== 'batch'"
+              >来源名称<input v-model="title" required maxlength="80"
+            /></label>
             <template v-if="kind === 'inline'"
               ><input type="file" accept=".txt,.m3u,.m3u8" @change="upload" /><textarea
                 v-model="address"
@@ -643,7 +756,13 @@ onUnmounted(() => {
                 type="url"
                 v-model="address"
                 required
-                :placeholder="isVod ? 'https://example.org/api.php/provide/vod/' : 'https://'"
+                :placeholder="
+                  kind === 'store'
+                    ? 'https://example.org/tvbox.json'
+                    : isVod
+                      ? 'https://example.org/api.php/provide/vod/'
+                      : 'https://'
+                "
             /></label>
           </template>
           <p v-if="error" class="alert">{{ error }}</p>
@@ -663,6 +782,36 @@ onUnmounted(() => {
 .admin {
   max-width: 1250px;
   padding: 36px 0 60px;
+}
+.stores {
+  padding: clamp(16px, 3vw, 28px);
+}
+.stores h2 {
+  font-size: 18px;
+}
+.stores .store {
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+  margin-top: 18px;
+}
+.stores .row {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.stores p {
+  margin: 8px 0 12px;
+}
+.tools .sub,
+.stores strong,
+.stores p,
+.origin,
+td.title {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.stores .empty {
+  text-align: center;
+  padding: 32px 0;
 }
 .cache {
   padding: clamp(18px, 3vw, 30px);
