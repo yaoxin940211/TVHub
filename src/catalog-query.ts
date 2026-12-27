@@ -48,9 +48,11 @@ export function reader(db: DatabaseSync) {
   const indexed = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='vod_terms'").get()
   const tooManyEdits = indexed && db.prepare('SELECT 1 FROM vod_documents WHERE dirty=1 LIMIT 1 OFFSET 8192')
   const clean = indexed && db.prepare('SELECT 1 FROM vod_documents WHERE dirty=1 LIMIT 1')
-  let options: { years: string[]; areas: string[]; at: number } | undefined
+  const visibility = db.prepare('SELECT show_adult FROM vod_settings WHERE id=1')
+  let options: { years: string[]; areas: string[]; at: number; showAdult: boolean } | undefined
   function facets() {
-    if (!options || Date.now() - options.at > 30000) {
+    const showAdult = visibility.get()?.show_adult === 1
+    if (!options || options.showAdult !== showAdult || Date.now() - options.at > 30000) {
       const years = db
         .prepare("SELECT DISTINCT year FROM vod_titles WHERE year<>'' ORDER BY year DESC")
         .all()
@@ -61,7 +63,7 @@ export function reader(db: DatabaseSync) {
         )
         .all()
         .map((r) => String(r.region))
-      options = { years, areas, at: Date.now() }
+      options = { years, areas, at: Date.now(), showAdult }
     }
     return { years: options.years, areas: options.areas }
   }
@@ -189,7 +191,7 @@ export function reader(db: DatabaseSync) {
         .prepare(
           `SELECT * FROM (${fields} WHERE category='电影'
         ORDER BY sources DESC,updated DESC,film LIMIT 64) AS candidate
-        ORDER BY EXISTS (SELECT 1 FROM vod v JOIN sources s ON v.source=s.id
+        ORDER BY EXISTS (SELECT 1 FROM vod_visible v JOIN sources s ON v.source=s.id
           WHERE s.enabled=1 AND v.film=candidate.film AND v.poster<>'') DESC,
         sources DESC,updated DESC,film LIMIT 5`,
         )

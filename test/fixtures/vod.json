@@ -36,5 +36,12 @@
     "vod_year": "2026",
     "vod_area": "中国",
     "vod_play_url": "正片$https://media.tvhub.test/ship.mp4"
+  },
+  {
+    "vod_id": 99,
+    "vod_name": "分级测试样片",
+    "type_name": "剧情片",
+    "vod_class": "剧情,18禁",
+    "vod_play_url": "正片$https://media.tvhub.test/train.mp4"
   }
 ]
