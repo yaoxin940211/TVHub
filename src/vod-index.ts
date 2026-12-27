@@ -1,3 +1,4 @@
+import { initRules } from './vod-rules.ts'
 import { isAdult } from './adult.ts'
 import { initChanges } from './catalog-changes.ts'
 import type { DatabaseSync } from 'node:sqlite'
@@ -5,8 +6,10 @@ import type { DatabaseSync } from 'node:sqlite'
 // Keep list/search reads away from the large episode and description fields.
 // A film is visible as long as at least one of its providers is enabled.
 export function initVodIndex(db: DatabaseSync) {
-  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vod_settings'").get())
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vod_settings'").get()) {
+    initRules(db)
     return initChanges(db)
+  }
   const existing = db.prepare("SELECT 1 FROM sqlite_master WHERE name='vod_titles'").get()
   const rebuild = (key: string) => `
     DELETE FROM vod_titles WHERE film=${key};
@@ -52,16 +55,11 @@ export function initVodIndex(db: DatabaseSync) {
         BEGIN ${rebuild('old.film')} END;
       CREATE TRIGGER card_delete AFTER DELETE ON vod BEGIN ${rebuild('old.film')} END;
     `)
-    // Recompute only affected films, retaining other providers of a merged title.
-    db.exec(`CREATE TRIGGER card_visibility AFTER UPDATE OF show_adult ON vod_settings
-      WHEN new.show_adult<>old.show_adult BEGIN
-        DELETE FROM vod_titles WHERE film IN (SELECT film FROM vod WHERE adult=1);
-        INSERT INTO vod_titles SELECT * FROM vod_cards WHERE film IN (SELECT film FROM vod WHERE adult=1);
-      END;`)
     db.exec('COMMIT')
   } catch (e) {
     db.exec('ROLLBACK')
     throw e
   }
+  initRules(db)
   initChanges(db)
 }

@@ -1,3 +1,4 @@
+import type { CatalogRule } from './shared/vod-rules.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SyncProgress } from './vod.ts'
 import { Worker } from 'node:worker_threads'
@@ -28,6 +29,7 @@ export type Maintenance =
       ]
     }
   | { action: 'sync'; id: number; address: string; keyword: string }
+  | { action: 'rule'; id: 0; rule: CatalogRule }
   | { action: 'adult'; id: 0; show: boolean }
   | { action: 'toggle' | 'remove'; id: number }
   | { action: 'live'; id: number; data: Uint8Array; base?: string; group: string; guide: boolean }

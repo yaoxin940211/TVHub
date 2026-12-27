@@ -52,6 +52,11 @@ test('旧库升级按来源和标签隐藏成人影片，保留删除记录和�
     old.prepare("UPDATE sources SET title='精品 | 采集' WHERE id=?").run(source)
     const cards = String(old.prepare("SELECT sql FROM sqlite_master WHERE name='vod_cards'").get()!.sql)
     old.exec(`DELETE FROM sources WHERE title='魔都';
+    DROP VIEW vod_refresh;
+    DROP TABLE vod_source_rules;
+    DROP TABLE vod_film_rules;
+    DROP TABLE vod_keywords;
+    DROP INDEX vod_rule_fields;
     DROP TRIGGER card_visibility;
     DROP TABLE vod_settings;
     DROP VIEW vod_cards;

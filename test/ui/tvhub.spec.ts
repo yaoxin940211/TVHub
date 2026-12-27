@@ -324,6 +324,75 @@ phoneTest('管理员切换成人影片，刷新后保持设置并限制已有链
     expect((await page.request.get(url)).status()).toBe(404)
 })
 
+phoneTest('管理员可预览关键词、管理片源黑白名单并单独放行已隐藏影片', async ({ page, preview }) => {
+  const api = '/api/admin/vod-rules'
+  const headers = { 'X-TVHub': '1' }
+  const data = { kind: 'keywords', words: ['星海'] }
+  const post = (body: object, h: Record<string, string> = headers) =>
+    page.request.post(api, { data: body, headers: h })
+  const count = async (q: string) =>
+    (await (await page.request.get('/api/vod?q=' + encodeURIComponent(q))).json()).total
+  expect((await page.request.get(api)).status()).toBe(401)
+  expect((await page.request.get(api + '/films?q=分级')).status()).toBe(401)
+  expect((await page.request.post(api + '/preview', { data, headers })).status()).toBe(401)
+  expect((await post(data)).status()).toBe(401)
+  await page.setViewportSize({ width: 375, height: 780 })
+  await page.goto('/admin')
+  const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('片库设置').click()
+  expect((await post(data, {})).status()).toBe(403)
+  expect((await post(data, { ...headers, Origin: 'https://example.org' })).status()).toBe(403)
+  expect((await post({ kind: 'source', source: 1, mode: 'show' })).status()).toBe(400)
+  expect((await post({ kind: 'keywords', words: [null] })).status()).toBe(400)
+  const source = page.getByLabel('模拟片库 的片源规则')
+  await source.selectOption('hide')
+  await expect(source).toHaveValue('hide')
+  expect(await count('星海')).toBe(0)
+  page.once('dialog', (dialog) => dialog.accept())
+  await source.selectOption('show')
+  await expect(source).toHaveValue('show')
+  expect(await count('分级测试样片')).toBe(1)
+  await source.selectOption('auto')
+  await expect(source).toHaveValue('auto')
+  expect(await count('分级测试样片')).toBe(0)
+  await button('单片例外').click()
+  await page.getByLabel('搜索片库影片').fill('分级测试')
+  await button('搜索影片').click()
+  const film = page.getByLabel(/分级测试样片.*单片规则/)
+  await page.getByText('查看生效规则').click()
+  await expect(page.getByText(/模拟片库 · 自动识别为成人影片/)).toBeVisible()
+  await film.selectOption('show')
+  await expect(film).toHaveValue('show')
+  expect(await count('分级测试样片')).toBe(1)
+  await button('关键词屏蔽').click()
+  const words = page.getByLabel('屏蔽关键词')
+  await words.fill('星海，星海')
+  await button('预览命中').click()
+  await expect(page.getByText(/本机片库共命中/)).toContainText('1 部影片')
+  expect(await count('星海')).toBe(1)
+  await button('保存关键词').click()
+  await expect(words).toHaveValue('星海')
+  expect(await count('星海')).toBe(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+  await page.reload()
+  await button('片库设置').click()
+  await button('单片例外').click()
+  await expect(film).toHaveValue('show')
+  await film.selectOption('auto')
+  await expect(film).toHaveCount(0)
+  await button('关键词屏蔽').click()
+  await expect(words).toHaveValue('星海')
+  await words.fill('')
+  await button('清空关键词').click()
+  await expect.poll(() => count('星海')).toBe(1)
+  expect(await count('分级测试样片')).toBe(0)
+})
+
 phoneTest('只有管理员可修改手机下载保留时间，保存后刷新生效且不缩短已有任务', async ({ page, preview }) => {
   const endpoint = '/api/admin/phone-retention'
   const headers = { 'X-TVHub': '1' }

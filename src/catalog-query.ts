@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { findFilms, previewWords } from './vod-rules.ts'
+import type { RulePage, RuleSearch } from './shared/vod-rules.ts'
 import { searchTerms } from './search-index.ts'
 import type { Route } from './vod.ts'
 import { episodeIssues, versionOf } from './quality.ts'
@@ -16,6 +18,8 @@ export type WebQuery = Partial<
   Record<'q' | 'year' | 'category' | 'area' | 'ids' | 'page' | 'view' | 'sort', string>
 >
 export type CatalogRequests = {
+  ruleFilms: RuleSearch
+  preview: string[]
   web: WebQuery
   titles: TitleQuery
   stats: null
@@ -33,6 +37,8 @@ export type QualitySample = {
   poster: number
 }
 export type CatalogResults = {
+  ruleFilms: RulePage
+  preview: number
   quality: Record<string, QualitySample>
   titles: Cards
   web: Cards & { years: string[]; areas: string[]; pages: number; feature?: Film; featuredMovies?: Film[] }
@@ -48,11 +54,12 @@ export function reader(db: DatabaseSync) {
   const indexed = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='vod_terms'").get()
   const tooManyEdits = indexed && db.prepare('SELECT 1 FROM vod_documents WHERE dirty=1 LIMIT 1 OFFSET 8192')
   const clean = indexed && db.prepare('SELECT 1 FROM vod_documents WHERE dirty=1 LIMIT 1')
-  const visibility = db.prepare('SELECT show_adult FROM vod_settings WHERE id=1')
-  let options: { years: string[]; areas: string[]; at: number; showAdult: boolean } | undefined
+  const visibility = db.prepare('SELECT show_adult,rules_version FROM vod_settings WHERE id=1')
+  let options: { years: string[]; areas: string[]; at: number; revision: string } | undefined
   function facets() {
-    const showAdult = visibility.get()?.show_adult === 1
-    if (!options || options.showAdult !== showAdult || Date.now() - options.at > 30000) {
+    const state = visibility.get()!
+    const revision = state.show_adult + '/' + state.rules_version
+    if (!options || options.revision !== revision || Date.now() - options.at > 30000) {
       const years = db
         .prepare("SELECT DISTINCT year FROM vod_titles WHERE year<>'' ORDER BY year DESC")
         .all()
@@ -63,7 +70,7 @@ export function reader(db: DatabaseSync) {
         )
         .all()
         .map((r) => String(r.region))
-      options = { years, areas, at: Date.now(), showAdult }
+      options = { years, areas, at: Date.now(), revision }
     }
     return { years: options.years, areas: options.areas }
   }
@@ -243,5 +250,12 @@ export function reader(db: DatabaseSync) {
     }
     return result
   }
-  return { stats, web, titles, quality }
+  return {
+    stats,
+    web,
+    titles,
+    quality,
+    ruleFilms: (query: RuleSearch) => findFilms(db, query),
+    preview: (words: string[]) => previewWords(db, words),
+  }
 }
