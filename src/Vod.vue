@@ -15,7 +15,7 @@ import {
 } from '@lucide/vue'
 import { deleteHistory, historyList, loadViewer, position, viewer, type Film } from './vod-client'
 import { adultTabName } from './shared/vod'
-import { useVodLibrary } from './use-vod-library'
+import { emptyLibraryMessage, useVodLibrary } from './use-vod-library'
 import VodCarousel from './VodCarousel.vue'
 const ready = ref(false),
   loginOpen = ref(false),
@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <p v-if="historyError" class="alert" role="alert">{{ historyError }}</p>
-      <p class="alert" v-if="error">{{ error }} <button @click="load">重试</button></p>
+      <p class="alert" v-if="error">{{ error }} <button @click="load()">重试</button></p>
       <div class="posters" v-if="items.length">
         <section class="poster" v-for="item in items" :key="item.film">
           <a :href="link(item.film)" :title="item.name" target="_blank" rel="noopener">
@@ -269,18 +269,8 @@ onBeforeUnmount(() => {
           </button>
         </section>
       </div>
-      <p v-else-if="!error" class="empty">
-        {{
-          busy || syncing
-            ? '正在加载片库…'
-            : category === adultTabName
-              ? '里番暂无匹配影片'
-              : q
-                ? '本地暂无匹配影片，可在管理后台按片名补采'
-                : view
-                  ? '这里暂时没有影片'
-                  : '暂无片目，请检查点播源'
-        }}
+      <p v-else-if="!error" class="empty" role="status">
+        {{ emptyLibraryMessage({ busy, syncing, category, q, view }) }}
       </p>
       <div v-if="pages > 1" class="pager">
         <button @click="flip(-1)" :disabled="page <= 1"><ChevronLeft :size="17" />上一页</button>

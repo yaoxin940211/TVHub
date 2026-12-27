@@ -46,6 +46,37 @@ test('开发服务器隔离账号和下载文件，未知接口返回 JSON', asy
   expect(missing.headers()['content-type']).toContain('application/json')
 })
 
+test('点播同步时显示空搜索结果，自动刷新后显示新入库的影片', async ({ page }) => {
+  await page.clock.install()
+  let queries = 0
+  await page.route('**/api/vod?*', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    if (++queries === 1) Object.assign(data, { items: [], total: 0, pages: 0, syncing: true })
+    await route.fulfill({ response, json: data })
+  })
+  await page.goto('/vod?q=星海')
+  const message = page.locator('.library .empty')
+  await expect(message).toContainText('本地暂无匹配影片')
+  await expect(message).toContainText('自动刷新')
+  await page.clock.fastForward(6100)
+  await expect(page.locator('.poster')).toContainText('星海列车')
+  await expect(message).toHaveCount(0)
+})
+
+test('片库请求长时间没有响应时可重试原搜索', async ({ page }) => {
+  await page.clock.install()
+  await page.route('**/api/vod?*', () => {}, { times: 1 })
+  const pending = page.waitForRequest('**/api/vod?*')
+  await page.goto('/vod?q=星海')
+  await pending
+  await expect(page.locator('.library .empty')).toContainText('正在加载片库')
+  await page.clock.fastForward(21000)
+  await expect(page.locator('.library .alert')).toContainText('片库请求超时')
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.locator('.poster')).toContainText('星海列车')
+})
+
 for (const [width, height] of [
   [390, 844],
   [820, 1180],

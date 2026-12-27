@@ -2,6 +2,23 @@ import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { type Film, read, save, historyList, request } from './vod-client'
 import { adultTabName, type VodPageResult } from './shared/vod'
 
+export function emptyLibraryMessage(state: {
+  busy: boolean
+  syncing: boolean
+  category: string
+  q: string
+  view: number
+}) {
+  if (state.busy) return '正在加载片库…'
+  if (state.category === adultTabName) return '里番暂无匹配影片'
+  if (state.q)
+    return state.syncing
+      ? '本地暂无匹配影片。片库正在同步，结果会自动刷新。'
+      : '本地暂无匹配影片，可在管理后台按片名补采'
+  if (state.view) return '这里暂时没有影片'
+  return state.syncing ? '片库同步中，影片入库后会自动显示' : '暂无片目，请检查点播源'
+}
+
 export function useVodLibrary(props: { view: number }, params: URLSearchParams, film: string | null) {
   const normal = ['全部', '电影', '电视剧', '综艺', '动漫', '纪录片', '短剧']
   const adultTab = ref(false)
@@ -78,16 +95,21 @@ export function useVodLibrary(props: { view: number }, params: URLSearchParams, 
   let seq = 0,
     timer = 0,
     refreshTimer = 0
-  async function load() {
+  let current: AbortController | undefined
+  async function load(background = false) {
     const key = ++seq
     window.clearTimeout(refreshTimer)
-    busy.value = true
+    current?.abort()
+    const controller = new AbortController()
+    current = controller
+    const timeout = window.setTimeout(() => controller.abort(), 20000)
+    busy.value = !background
     error.value = ''
-    const p = new URLSearchParams(query.value)
-    if (props.view) p.set('ids', ids.value.join(',') || 'none')
-    window.history.replaceState(null, '', back.value)
     try {
-      const data = await request<VodPageResult>('/api/vod?' + p)
+      const p = new URLSearchParams(query.value)
+      if (props.view) p.set('ids', ids.value.join(',') || 'none')
+      if (!background) window.history.replaceState(null, '', back.value)
+      const data = await request<VodPageResult>('/api/vod?' + p, controller.signal)
       if (seq !== key) return
       adultTab.value = data.adultTab
       if (!adultTab.value && category.value === adultTabName) {
@@ -117,10 +139,12 @@ export function useVodLibrary(props: { view: number }, params: URLSearchParams, 
       }
       years.value = data.years
       areas.value = data.areas
-      if (data.syncing) refreshTimer = window.setTimeout(load, items.value.length ? 15000 : 6000)
+      if (data.syncing) refreshTimer = window.setTimeout(() => load(true), items.value.length ? 15000 : 6000)
     } catch (e: any) {
-      if (key === seq) error.value = e.message
+      if (key === seq) error.value = controller.signal.aborted ? '片库请求超时，请稍后重试' : e.message
     } finally {
+      window.clearTimeout(timeout)
+      if (current === controller) current = undefined
       if (key === seq) busy.value = false
     }
   }
@@ -169,6 +193,7 @@ export function useVodLibrary(props: { view: number }, params: URLSearchParams, 
   }
   onBeforeUnmount(() => {
     seq++
+    current?.abort()
     clearTimeout(timer)
     clearTimeout(refreshTimer)
   })

@@ -76,8 +76,8 @@ export function position(seconds: number) {
     String(n % 60).padStart(2, '0')
   )
 }
-export async function request<T>(path: string): Promise<T> {
-  const r = await fetch(path)
+export async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const r = await fetch(path, { signal })
   if (!r.ok) throw Error((await r.json()).error || '暂时无法读取片库')
   return r.json()
 }
