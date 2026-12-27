@@ -218,6 +218,7 @@ export function installDownloads(
             {
               id: job.id,
               cache,
+              allowIdentity: true,
               verify: true,
               planned: (seconds, size) => {
                 if (

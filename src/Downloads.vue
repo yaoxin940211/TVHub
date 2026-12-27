@@ -76,7 +76,7 @@ function open() {
           <Check v-if="selected.includes(ep.path)" :size="15" />{{ ep.label }}
         </button>
       </div>
-      <p class="sub">仅下载你有权保存的未加密视频。每集单独保存为 MP4，重复任务会自动跳过。</p>
+      <p class="sub">仅下载你有权保存的视频。每集单独保存为 MP4，重复任务会自动跳过。</p>
       <label v-if="source.provider && (all.length > 1 || film.category === '电视剧')" class="follow"
         ><input v-model="following" type="checkbox" />自动追剧，继续下载这条线路后续更新的集数</label
       >
