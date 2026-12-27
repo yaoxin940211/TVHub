@@ -28,6 +28,7 @@ export type Maintenance =
       ]
     }
   | { action: 'sync'; id: number; address: string; keyword: string }
+  | { action: 'adult'; id: 0; show: boolean }
   | { action: 'toggle' | 'remove'; id: number }
   | { action: 'live'; id: number; data: Uint8Array; base?: string; group: string; guide: boolean }
 type Rpc = { id: number; type: keyof CatalogRequests | 'maintain'; data: unknown }

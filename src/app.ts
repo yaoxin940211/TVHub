@@ -130,6 +130,16 @@ export function createService(port: number, localOnly: boolean, development = fa
       res.status(400).json({ error: reason(e) })
     }
   })
+  app.post('/api/admin/adult', async (req, res) => {
+    const show = req.body?.showAdult
+    if (typeof show !== 'boolean') return res.status(400).json({ error: '成人影片开关必须为布尔值' })
+    try {
+      await maintenance({ action: 'adult', id: 0, show })
+      res.json({ showAdult: show })
+    } catch {
+      res.status(500).json({ error: '未能保存片库设置' })
+    }
+  })
   app.post('/api/admin/phone-retention', (req, res) => {
     const hours = req.body?.hours
     if (!validPhoneHours(hours))
@@ -145,6 +155,7 @@ export function createService(port: number, localOnly: boolean, development = fa
     await videoCache.ready
     res.json({
       cache: videoCache.status(),
+      showAdult: db.prepare('SELECT show_adult FROM vod_settings WHERE id=1').get()?.show_adult === 1,
       phoneRetentionHours: phoneRetentionHours(db),
       updates: updates.status,
       local: res.locals.local,

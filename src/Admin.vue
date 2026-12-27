@@ -92,6 +92,8 @@ const vodStats = ref<{ titles: number; multiple: number; indexed?: boolean }>({ 
 const cache = ref<{ limitGB: number; bytes: number; warning: string }>()
 const draft = ref<number | ''>('')
 const cacheNotice = ref('')
+const showAdult = ref(false)
+const adultNotice = ref('')
 const phoneHours = ref<number>()
 const phoneDraft = ref<number | ''>('')
 const phoneNotice = ref('')
@@ -113,7 +115,7 @@ function selectView(name: string, store?: number) {
   storeId.value = store
   view.value = name
   window.history.replaceState(null, '', name === '运行状态' ? '/admin#runtime' : '/admin')
-  importResult.value = cacheNotice.value = phoneNotice.value = error.value = ''
+  importResult.value = adultNotice.value = cacheNotice.value = phoneNotice.value = error.value = ''
 }
 const used = computed(() => {
   const bytes = cache.value?.bytes || 0
@@ -133,6 +135,20 @@ async function changeCache(clear = false) {
   try {
     cache.value = await api('cache', clear ? { action: 'clear' } : { limitGB: draft.value })
     cacheNotice.value = clear ? '已清理点播缓存' : draft.value ? '已保存缓存上限' : '已关闭并清理点播缓存'
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    saving.value = ''
+  }
+}
+async function changeAdult() {
+  if (saving.value) return
+  saving.value = 'adult'
+  error.value = adultNotice.value = ''
+  try {
+    const result = await api('adult', { showAdult: !showAdult.value })
+    showAdult.value = result.showAdult
+    adultNotice.value = '已保存，刷新观看页面即可看到变化。'
   } catch (e: any) {
     error.value = e.message
   } finally {
@@ -197,6 +213,7 @@ async function load() {
     clientSettings.value = { users: data.viewers, lan: data.lan, port: data.port }
     vodStats.value = data.vod
     if (!saving.value) {
+      showAdult.value = data.showAdult
       if (!cache.value || draft.value === cache.value.limitGB) draft.value = data.cache.limitGB
       cache.value = data.cache
       if (phoneHours.value === undefined || phoneDraft.value === phoneHours.value)
@@ -366,7 +383,7 @@ onUnmounted(() => {
           </button>
         </div>
       </section>
-      <div class="metrics" v-if="!['缓存设置', '运行状态', '客户端', '多仓订阅'].includes(view)">
+      <div class="metrics" v-if="!['片库设置', '缓存设置', '运行状态', '客户端', '多仓订阅'].includes(view)">
         <section v-for="s in stats" :key="s[0]" class="panel">
           <span>{{ s[0] }}</span><b>{{ s[1] }}</b>
         </section>
@@ -374,7 +391,16 @@ onUnmounted(() => {
       <div class="row tools">
         <div class="actions">
           <button
-            v-for="v in ['直播源', '线路检测', '点播源', '多仓订阅', '客户端', '缓存设置', '运行状态']"
+            v-for="v in [
+              '直播源',
+              '线路检测',
+              '点播源',
+              '多仓订阅',
+              '客户端',
+              '片库设置',
+              '缓存设置',
+              '运行状态',
+            ]"
             :key="v"
             @click="selectView(v)"
             :class="{ teal: v === view }"
@@ -477,6 +503,29 @@ onUnmounted(() => {
           >
           <span class="teal" role="status" v-if="phoneNotice">{{ phoneNotice }}</span>
         </form>
+      </section>
+      <section v-else-if="view === '片库设置'" class="panel cache">
+        <div class="row">
+          <h2><ShieldCheck :size="20" class="teal" />显示成人影片</h2>
+          <button
+            type="button"
+            class="visibility"
+            role="switch"
+            aria-label="显示成人影片"
+            aria-describedby="adultHint"
+            :aria-checked="showAdult"
+            :disabled="!!saving"
+            @click="changeAdult"
+          >
+            {{ saving === 'adult' ? '保存中…' : showAdult ? '已开启' : '已关闭' }}
+          </button>
+        </div>
+        <p id="adultHint" class="sub">
+          开启后，所有设备都能在网页和 Emby
+          片库中看到成人影片。关闭后隐藏相关影片和线路，保留片库记录和已下载文件。
+        </p>
+        <p class="sub">系统根据来源、分类、片名和备注识别，可能有遗漏或误判。</p>
+        <p v-if="adultNotice" class="teal" role="status">{{ adultNotice }}</p>
       </section>
       <section v-else-if="isStore" class="panel stores">
         <h2>多仓订阅</h2>
@@ -829,6 +878,25 @@ td.title {
 }
 .usage b {
   color: var(--accent);
+}
+.visibility {
+  min-height: 44px;
+  flex-shrink: 0;
+  font-size: 14px;
+  color: #acb4c0;
+}
+.visibility::after {
+  content: '';
+  width: 42px;
+  height: 24px;
+  border-radius: 12px;
+  background: radial-gradient(circle at 12px center, white 8px, transparent 9px) #505966;
+}
+.visibility[aria-checked='true'] {
+  color: var(--accent);
+}
+.visibility[aria-checked='true']::after {
+  background: radial-gradient(circle at 30px center, #08271f 8px, transparent 9px) var(--accent);
 }
 .cache progress {
   width: 100%;

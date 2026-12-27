@@ -288,6 +288,42 @@ test('手机下载完成并关闭页面后，其他设备直读成片，暂停�
 
 const phoneTest = test.extend({ hasTouch: true, isMobile: true })
 
+phoneTest('管理员切换成人影片，刷新后保持设置并限制已有链接', async ({ page, preview }) => {
+  const headers = { 'X-TVHub': '1' }
+  const post = (showAdult: unknown, extra: Record<string, string> = headers) =>
+    page.request.post('/api/admin/adult', { headers: extra, data: { showAdult } })
+  const find = async () => (await (await page.request.get('/api/vod?q=分级测试样片')).json()).items
+  expect((await post(true)).status()).toBe(401)
+  expect(await find()).toHaveLength(0)
+  await page.goto('/admin')
+  const password = readFileSync(join(preview.work, 'data/initial-admin.txt'), 'utf8')
+    .split('\n')[1]
+    .split(' ')[1]
+  await page.getByLabel('密码', { exact: true }).fill(password)
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  const settings = page.getByRole('button', { name: '片库设置' })
+  await settings.click()
+  const toggle = page.getByRole('switch', { name: '显示成人影片' })
+  await expect(toggle).not.toBeChecked()
+  expect((await post(true, {})).status()).toBe(403)
+  expect((await post(true, { ...headers, Origin: 'https://example.org' })).status()).toBe(403)
+  expect((await post('false')).status()).toBe(400)
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await page.reload()
+  await settings.click()
+  await expect(toggle).toBeChecked()
+  const [movie] = await find()
+  const detail = '/api/vod/' + movie.film
+  const data = await (await page.request.get(detail)).json()
+  const path = data.routes[0].episodes[0].path
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+  expect(await find()).toHaveLength(0)
+  for (const url of [detail, detail + '/poster', path])
+    expect((await page.request.get(url)).status()).toBe(404)
+})
+
 phoneTest('只有管理员可修改手机下载保留时间，保存后刷新生效且不缩短已有任务', async ({ page, preview }) => {
   const endpoint = '/api/admin/phone-retention'
   const headers = { 'X-TVHub': '1' }

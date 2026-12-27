@@ -47,6 +47,7 @@ export type AdminOverview = {
   guides: { source: number; address: string }[]
   viewers: { id: string; name: string }[]
   cache: { limitGB: number; bytes: number; warning: string }
+  showAdult: boolean
   phoneRetentionHours: number
   updates: UpdateStatus
   vod: { titles: number; multiple: number; indexed: boolean }

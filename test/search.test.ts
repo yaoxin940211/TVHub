@@ -41,6 +41,56 @@ function row(name: string, i: number) {
     vod_play_url: '正片$https://example.org/' + i + '.mp4',
   }
 }
+test('成人影片默认隐藏，切换时同步更新搜索、精选、合并线路和分类统计', (t) => {
+  const db = fixture()
+  t.after(() => db.close())
+  db.exec("UPDATE sources SET title='大地 | 采集' WHERE id=2")
+  storePage(
+    db,
+    1,
+    [
+      row('普通影片', 0),
+      { ...row('普通短剧', 1), type_name: 'AI短剧' },
+      { ...row('标记影片', 2), vod_class: '剧情,情色' },
+      row('测试18禁', 3),
+      { ...row('分类影片', 4), type_name: '伦理片', vod_class: '剧情' },
+    ],
+    base,
+  )
+  storePage(
+    db,
+    2,
+    [row('普通影片', 0), { ...row('测试动漫', 1), type_name: '卡通动漫', vod_area: '测试地区' }],
+    base,
+  )
+  initSearch(db)
+  updateSearch(db)
+  const r = reader(db)
+  const show = (v: number) => db.prepare('UPDATE vod_settings SET show_adult=? WHERE id=1').run(v)
+  const checkHidden = () => {
+    assert.equal(r.web({}).total, 2)
+    assert.ok(!r.web({}).areas.includes('测试地区'))
+    assert.equal(r.web({ q: '影片' }).total, 1)
+    assert.equal(r.web({ q: '普通影片' }).items[0].sources, 1)
+    assert.equal(r.web({}).featuredMovies?.length, 1)
+    assert.equal(r.stats().categories['动漫'], undefined)
+  }
+  checkHidden()
+  show(1)
+  assert.equal(r.web({}).total, 6)
+  assert.ok(r.web({}).areas.includes('测试地区'))
+  assert.equal(r.web({ q: '普通影片' }).items[0].sources, 2)
+  const film = r.web({ q: '测试动漫' }).items[0].film
+  updateSearch(db)
+  show(0)
+  assert.equal(r.web({ ids: film }).total, 0)
+  checkHidden()
+  updateSearch(db)
+  checkHidden()
+  storePage(db, 1, [row('标记影片', 2)], base)
+  assert.equal(r.web({ q: '标记影片' }).total, 1)
+})
+
 test('中文索引覆盖单字、短词、标点和演员导演，未编入或已变化时与子串检索一致', (t) => {
   const db = fixture()
   t.after(() => db.close())
@@ -123,6 +173,14 @@ test('后台查询线程同时支持片库、Emby、统计、停用和移除', a
   assert.equal((await readCatalog(db, 'web', { view: '1' })).featuredMovies, undefined)
   assert.equal(list.total, 2)
   assert.equal(stats.titles, titles.length)
+  storePage(db, 1, [{ ...row('分级样片', 100), vod_remarks: '18禁' }], base)
+  const emby = () =>
+    readCatalog(db, 'titles', { where: [], args: [], search: '分级样片', offset: 0, limit: 2, order: 'name' })
+  assert.equal((await emby()).total, 0)
+  await maintenance({ action: 'adult', id: 0, show: true })
+  assert.equal((await emby()).total, 1)
+  await maintenance({ action: 'adult', id: 0, show: false })
+  assert.equal((await emby()).total, 0)
   await maintenance({ action: 'toggle', id: 1 })
   assert.equal((await readCatalog(db, 'web', { q: '三体' })).total, 0)
   await maintenance({ action: 'remove', id: 1 })

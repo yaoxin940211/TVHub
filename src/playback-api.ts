@@ -31,7 +31,7 @@ export function mediaInfo(path: unknown) {
   if (vod) {
     const row = db
       .prepare(
-        `SELECT v.routes,v.name,v.source,s.title FROM vod v JOIN sources s ON s.id=v.source WHERE v.id=? AND s.enabled=1`,
+        `SELECT v.routes,v.name,v.source,s.title FROM vod_visible v JOIN sources s ON s.id=v.source WHERE v.id=? AND s.enabled=1`,
       )
       .get(Number(vod[1]))
     if (row) {

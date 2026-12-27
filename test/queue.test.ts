@@ -16,7 +16,7 @@ import { safeName, subfolder, libraryPath } from '../src/download-files.ts'
 function library() {
   const db = new DatabaseSync(':memory:')
   db.exec(
-    "CREATE TABLE sources(id INTEGER PRIMARY KEY,title TEXT,enabled INTEGER);INSERT INTO sources VALUES(1,'主来源',1),(2,'备用',1),(3,'不同版本',1);CREATE TABLE vod(id INTEGER PRIMARY KEY,film TEXT,name TEXT,routes TEXT,category TEXT,source INTEGER,year TEXT)",
+    "CREATE TABLE sources(id INTEGER PRIMARY KEY,title TEXT,enabled INTEGER);INSERT INTO sources VALUES(1,'主来源',1),(2,'备用',1),(3,'不同版本',1);CREATE TABLE vod(id INTEGER PRIMARY KEY,film TEXT,name TEXT,routes TEXT,category TEXT,source INTEGER,year TEXT); CREATE VIEW vod_visible AS SELECT * FROM vod",
   )
   const update = (source: number, count: number, code = '正片', token = 'original') => {
     const rows = [

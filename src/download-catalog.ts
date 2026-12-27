@@ -31,7 +31,7 @@ export function episodeVersion(base: Version, label: string) {
 export function downloadOptions(library: DatabaseSync, film: string, onlyKey?: string) {
   const rows = library
     .prepare(
-      `SELECT v.*,s.title FROM vod v JOIN sources s ON s.id=v.source WHERE v.film=? AND s.enabled=1 ORDER BY v.id`,
+      `SELECT v.*,s.title FROM vod_visible v JOIN sources s ON s.id=v.source WHERE v.film=? AND s.enabled=1 ORDER BY v.id`,
     )
     .all(film)
   const list = new Map<string, MediaItem>()

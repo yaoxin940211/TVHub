@@ -391,7 +391,7 @@ test('下载队列仅限本机，按片库选集去重，并发上限、暂停�
   const dir = temp(t)
   const db = new DatabaseSync(':memory:')
   db.exec(
-    'CREATE TABLE sources(id INTEGER,title TEXT,enabled INTEGER); INSERT INTO sources VALUES(1,1,1); CREATE TABLE vod(id INTEGER,film TEXT,name TEXT,routes TEXT,source INTEGER)',
+    'CREATE TABLE sources(id INTEGER,title TEXT,enabled INTEGER); INSERT INTO sources VALUES(1,1,1); CREATE TABLE vod(id INTEGER,film TEXT,name TEXT,routes TEXT,source INTEGER); CREATE VIEW vod_visible AS SELECT * FROM vod',
   )
   db.prepare("INSERT INTO vod VALUES(1,'film','片/名',?,1)").run(
     JSON.stringify([

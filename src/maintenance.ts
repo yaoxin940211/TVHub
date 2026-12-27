@@ -13,6 +13,11 @@ export async function applyMaintenance(
   onPage?: (value: SyncProgress) => void,
 ) {
   const { id } = task
+  if (task.action === 'adult') {
+    return Number(
+      db.prepare('UPDATE vod_settings SET show_adult=? WHERE id=1').run(Number(task.show)).changes,
+    )
+  }
   if (task.action === 'progress') {
     return Number(
       db.prepare('INSERT OR REPLACE INTO viewer_progress VALUES(?,?,?,?,?,?,?,?,?)').run(...task.values)

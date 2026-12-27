@@ -13,7 +13,7 @@ import type { WebQuery } from './catalog-query.ts'
 import { db, status } from './library.ts'
 import { openRemote, readBytes } from './network.ts'
 import type { Route } from './vod.ts'
-const from = ' FROM vod v JOIN sources s ON v.source=s.id WHERE s.enabled=1 '
+const from = ' FROM vod_visible v JOIN sources s ON v.source=s.id WHERE s.enabled=1 '
 export function pick(film: string) {
   return db.prepare('SELECT v.*,s.title AS provider' + from + 'AND v.film=? ORDER BY s.id,v.id').all(film)
 }

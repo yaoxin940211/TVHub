@@ -1,3 +1,4 @@
+import { adultCategory, isAdult } from './adult.ts'
 import { episodeIssues, versionOf, type Version } from './quality.ts'
 import type { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
@@ -48,6 +49,8 @@ export function initVod(db: DatabaseSync, defaults = true) {
   remote TEXT NOT NULL,kind TEXT,reason TEXT,metadata TEXT,PRIMARY KEY(source,remote));
  CREATE TABLE IF NOT EXISTS vod_defaults(address TEXT PRIMARY KEY);
  `)
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('vod') WHERE name='adult'").get())
+      db.exec('ALTER TABLE vod ADD COLUMN adult INTEGER NOT NULL DEFAULT 0')
     if (!defaults) {
       db.exec('COMMIT')
       return
@@ -78,7 +81,8 @@ function clean(v: unknown, n = 120) {
     .slice(0, n)
 }
 export function category(type: string) {
-  if (/解说|预告|写真|伦理|福利|情色|成人|伦理片|理论|里番|三级|演唱会|音乐MV/i.test(type)) return ''
+  if (/解说|预告|演唱会|音乐MV/i.test(type)) return ''
+  if (adultCategory(type)) return /动漫|动画|里番|裏番/.test(type) ? '动漫' : '电影'
   if (/纪录|记录/.test(type)) return '纪录片'
   if (/动漫|动画|番剧/.test(type)) return '动漫'
   if (/综艺|真人秀/.test(type)) return '综艺'
@@ -170,16 +174,17 @@ export function storePage(
   let added = 0,
     changed = 0,
     removed = 0
+  const provider = String(db.prepare('SELECT title FROM sources WHERE id=?').get(source)?.title || '')
   const exists = db.prepare('SELECT 1 FROM vod WHERE source=? AND remote=?')
   const insert =
-    db.prepare(`INSERT INTO vod(source,remote,film,name,category,genre,year,area,actors,director,synopsis,poster,remark,updated,routes)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source,remote) DO UPDATE SET
+    db.prepare(`INSERT INTO vod(source,remote,film,name,category,genre,year,area,actors,director,synopsis,poster,remark,updated,routes,adult)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source,remote) DO UPDATE SET
  film=excluded.film,name=excluded.name,category=excluded.category,genre=excluded.genre,year=excluded.year,
  area=excluded.area,actors=excluded.actors,director=excluded.director,synopsis=excluded.synopsis,
- poster=excluded.poster,remark=excluded.remark,updated=excluded.updated,routes=excluded.routes
- WHERE (film,name,category,genre,year,area,actors,director,synopsis,poster,remark,updated,routes)
+ poster=excluded.poster,remark=excluded.remark,updated=excluded.updated,routes=excluded.routes,adult=excluded.adult
+ WHERE (film,name,category,genre,year,area,actors,director,synopsis,poster,remark,updated,routes,adult)
    IS NOT (excluded.film,excluded.name,excluded.category,excluded.genre,excluded.year,excluded.area,
-      excluded.actors,excluded.director,excluded.synopsis,excluded.poster,excluded.remark,excluded.updated,excluded.routes)`)
+      excluded.actors,excluded.director,excluded.synopsis,excluded.poster,excluded.remark,excluded.updated,excluded.routes,excluded.adult)`)
   const archive = db.prepare('INSERT OR REPLACE INTO vod_archive VALUES(?,?,?,?,?)')
   const unarchive = db.prepare('DELETE FROM vod_archive WHERE source=? AND remote=?')
   const unlist = db.prepare('DELETE FROM vod WHERE source=? AND remote=?')
@@ -218,6 +223,7 @@ export function storePage(
         v.remark,
         v.updated,
         JSON.stringify(v.routes),
+        Number(adultCategory(clean(item.type_name)) || isAdult(provider, v.name, v.genre, v.remark)),
       )
       if (!present) added++
       else if (write.changes) changed++
@@ -503,7 +509,7 @@ export async function refreshRecord(db: DatabaseSync, film: string, path: string
   const rowId = Number(path.match(/^\/media\/v(\d+)-/)?.[1])
   if (!rowId) return false
   const find = db.prepare(
-    "SELECT v.source,v.remote,s.address FROM vod v JOIN sources s ON s.id=v.source WHERE v.id=? AND v.film=? AND s.enabled=1 AND s.kind='vod'",
+    "SELECT v.source,v.remote,s.address FROM vod_visible v JOIN sources s ON s.id=v.source WHERE v.id=? AND v.film=? AND s.enabled=1 AND s.kind='vod'",
   )
   const row = find.get(rowId, film)
   if (!row) return false

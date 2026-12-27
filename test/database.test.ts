@@ -44,6 +44,51 @@ test('内存库可离线注入直播、节目单和点播数据，不含内置�
   }
 })
 
+test('旧库升级按来源和标签隐藏成人影片，保留删除记录和重启后的选择', (t) => {
+  const path = join(temporaryDirectory(t), 'old.db')
+  const old = openDatabase(path)
+  try {
+    const source = old.prepare("SELECT id FROM sources WHERE title='光速'").get()!.id
+    old.prepare("UPDATE sources SET title='精品 | 采集' WHERE id=?").run(source)
+    const cards = String(old.prepare("SELECT sql FROM sqlite_master WHERE name='vod_cards'").get()!.sql)
+    old.exec(`DELETE FROM sources WHERE title='魔都';
+    DROP TRIGGER card_visibility;
+    DROP TABLE vod_settings;
+    DROP VIEW vod_cards;
+    DROP VIEW vod_visible;
+    ${cards.replace('vod_visible', 'vod')};
+    DROP INDEX vod_adult_films;
+    ALTER TABLE vod DROP COLUMN adult;`)
+    old
+      .prepare(
+        "INSERT INTO vod(source,remote,film,name,category,genre,remark) VALUES(?,'1','a','旧片目','动漫','卡通动漫','')",
+      )
+      .run(source)
+    old.exec(
+      "INSERT INTO vod(source,remote,film,name,category,genre,remark) SELECT id,'2','b','旧标签','电影','剧情,18禁','' FROM sources WHERE title='非凡'",
+    )
+    assert.equal(old.prepare('SELECT count(*) n FROM vod_titles').get()?.n, 2)
+  } finally {
+    old.close()
+  }
+  const next = openDatabase(path)
+  try {
+    assert.equal(reader(next).web({}).total, 0)
+    next.exec('UPDATE vod_settings SET show_adult=1')
+    assert.equal(reader(next).web({}).total, 2)
+  } finally {
+    next.close()
+  }
+  const again = openDatabase(path)
+  try {
+    assert.equal(reader(again).web({}).total, 2)
+    assert.equal(again.prepare("SELECT 1 FROM sources WHERE title='魔都'").get(), undefined)
+    assert.equal(again.prepare('PRAGMA quick_check').get()?.quick_check, 'ok')
+  } finally {
+    again.close()
+  }
+})
+
 test('旧片库补字段并保留已有数据，再启动不恢复已移除的来源', (t) => {
   const path = join(temporaryDirectory(t), 'data.db')
   const old = new DatabaseSync(path)
