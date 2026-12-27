@@ -44,13 +44,52 @@ test('内存库可离线注入直播、节目单和点播数据，不含内置�
   }
 })
 
+// Recreate the previous title schema without relying on the current aggregate definition.
+function removeTabIndex(db: DatabaseSync, view: 'vod' | 'vod_visible') {
+  db.exec(`DROP VIEW vod_cards;
+    CREATE VIEW vod_cards AS SELECT v.film, v.name, v.category, v.year, v.area,
+      replace(v.area,'中国','') AS region, v.genre,v.remark,
+      count(distinct v.source) AS sources,lower(group_concat(v.name||' '||v.actors||' '||v.director,' ')) AS searchable,
+      max(v.updated) AS updated
+    FROM ${view} v JOIN sources s ON s.id=v.source WHERE s.enabled=1 GROUP BY v.film;
+    DROP INDEX titles_adult;
+    ALTER TABLE vod_titles DROP COLUMN adult;`)
+}
+
+test('已有过滤规则的片库升级后，放行的成人影片只进入里番', (t) => {
+  const path = join(temporaryDirectory(t), 'rules.db')
+  const db = openDatabase(path)
+  try {
+    db.exec(`INSERT INTO vod_film_rules(film,visible) VALUES('a',1);
+      INSERT INTO vod(source,remote,film,name,category,adult)
+      SELECT id,'1','a','分级样片','电影',1 FROM sources WHERE title='非凡';`)
+    removeTabIndex(db, 'vod_visible')
+  } finally {
+    db.close()
+  }
+  const next = openDatabase(path)
+  try {
+    const r = reader(next)
+    assert.equal(r.web({}).total, 0)
+    assert.equal(r.web({}).adultTab, true)
+    assert.equal(r.web({ category: '里番' }).items[0].film, 'a')
+    next.exec(
+      'UPDATE vod_settings SET show_adult=1; DELETE FROM vod_film_rules; UPDATE vod_settings SET show_adult=0',
+    )
+    assert.equal(r.web({}).adultTab, false)
+    assert.equal(r.web({ category: '里番' }).total, 0)
+  } finally {
+    next.close()
+  }
+})
+
 test('旧库升级按来源和标签隐藏成人影片，保留删除记录和重启后的选择', (t) => {
   const path = join(temporaryDirectory(t), 'old.db')
   const old = openDatabase(path)
   try {
     const source = old.prepare("SELECT id FROM sources WHERE title='光速'").get()!.id
     old.prepare("UPDATE sources SET title='精品 | 采集' WHERE id=?").run(source)
-    const cards = String(old.prepare("SELECT sql FROM sqlite_master WHERE name='vod_cards'").get()!.sql)
+    removeTabIndex(old, 'vod')
     old.exec(`DELETE FROM sources WHERE title='魔都';
     DROP VIEW vod_refresh;
     DROP TABLE vod_source_rules;
@@ -59,9 +98,7 @@ test('旧库升级按来源和标签隐藏成人影片，保留删除记录和�
     DROP INDEX vod_rule_fields;
     DROP TRIGGER card_visibility;
     DROP TABLE vod_settings;
-    DROP VIEW vod_cards;
     DROP VIEW vod_visible;
-    ${cards.replace('vod_visible', 'vod')};
     DROP INDEX vod_adult_films;
     ALTER TABLE vod DROP COLUMN adult;`)
     old
@@ -80,13 +117,14 @@ test('旧库升级按来源和标签隐藏成人影片，保留删除记录和�
   try {
     assert.equal(reader(next).web({}).total, 0)
     next.exec('UPDATE vod_settings SET show_adult=1')
-    assert.equal(reader(next).web({}).total, 2)
+    assert.equal(reader(next).web({}).total, 0)
+    assert.equal(reader(next).web({ category: '里番' }).total, 2)
   } finally {
     next.close()
   }
   const again = openDatabase(path)
   try {
-    assert.equal(reader(again).web({}).total, 2)
+    assert.equal(reader(again).web({ category: '里番' }).total, 2)
     assert.equal(again.prepare("SELECT 1 FROM sources WHERE title='魔都'").get(), undefined)
     assert.equal(again.prepare('PRAGMA quick_check').get()?.quick_check, 'ok')
   } finally {

@@ -1,9 +1,11 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { type Film, read, save, historyList, request } from './vod-client'
-import type { VodPageResult } from './shared/vod'
+import { adultTabName, type VodPageResult } from './shared/vod'
 
 export function useVodLibrary(props: { view: number }, params: URLSearchParams, film: string | null) {
-  const categories = ['全部', '电影', '电视剧', '综艺', '动漫', '纪录片', '短剧']
+  const normal = ['全部', '电影', '电视剧', '综艺', '动漫', '纪录片', '短剧']
+  const adultTab = ref(false)
+  const categories = computed(() => (adultTab.value ? [...normal, adultTabName] : normal))
   const year = ref(params.get('year') || ''),
     area = ref(params.get('area') || '')
   const years = ref<string[]>([]),
@@ -31,6 +33,7 @@ export function useVodLibrary(props: { view: number }, params: URLSearchParams, 
     () =>
       !film &&
       !props.view &&
+      category.value !== adultTabName &&
       (Boolean(q.value.trim()) ||
         (!year.value && !area.value && category.value === '全部' && page.value === 1)),
   )
@@ -86,6 +89,11 @@ export function useVodLibrary(props: { view: number }, params: URLSearchParams, 
     try {
       const data = await request<VodPageResult>('/api/vod?' + p)
       if (seq !== key) return
+      adultTab.value = data.adultTab
+      if (!adultTab.value && category.value === adultTabName) {
+        category.value = '全部'
+        return
+      }
       items.value = props.view
         ? data.items.sort((a, b) => ids.value.indexOf(a.film) - ids.value.indexOf(b.film))
         : data.items
@@ -99,6 +107,7 @@ export function useVodLibrary(props: { view: number }, params: URLSearchParams, 
           // An already running server may still return only the original single feature.
           void request<{ items: Film[]; featuredMovies?: Film[]; feature?: Film }>('/api/vod')
             .then((result) => {
+              if (key !== seq) return
               if (!movies.value.length)
                 movies.value = result.featuredMovies?.length ? result.featuredMovies : result.items
               if (!feature.value) feature.value = result.feature
@@ -126,7 +135,23 @@ export function useVodLibrary(props: { view: number }, params: URLSearchParams, 
     draft.value = ''
     search()
   }
-  watch([category, sort, year, area], () => {
+  watch([category, sort, year, area], ([next], [prev]) => {
+    if (next !== prev && (prev === adultTabName || next === adultTabName)) {
+      // Clear the previous list before rendering the other tab, even on a slow network.
+      seq++
+      window.clearTimeout(refreshTimer)
+      items.value = []
+      movies.value = []
+      feature.value = undefined
+      total.value = 0
+      pages.value = 1
+      busy.value = true
+      error.value = ''
+      year.value = area.value = ''
+      years.value = []
+      areas.value = []
+      if (prev === adultTabName) draft.value = q.value = ''
+    }
     window.clearTimeout(timer)
     page.value = 1
     timer = window.setTimeout(load, 220)

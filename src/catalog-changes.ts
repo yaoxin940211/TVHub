@@ -35,8 +35,8 @@ async function rebuild(db: DatabaseSync, id: number, pressure: () => number) {
     .all(id, job.cursor)
   const card = db.prepare('SELECT * FROM vod_cards WHERE film=?')
   const remove = db.prepare('DELETE FROM vod_titles WHERE film=?')
-  const insert = db.prepare('INSERT OR REPLACE INTO vod_titles VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-  const edit = db.prepare(`UPDATE vod_titles SET sources=?,searchable=? WHERE film=? AND
+  const insert = db.prepare('INSERT OR REPLACE INTO vod_titles VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+  const edit = db.prepare(`UPDATE vod_titles SET sources=?,searchable=?,adult=? WHERE film=? AND
  (name,category,year,area,region,genre,remark,updated) IS (?,?,?,?,?,?,?,?)`)
   const advance = db.prepare('UPDATE vod_changes SET cursor=?,processed=processed+? WHERE source=?')
   let offset = 0
@@ -52,6 +52,7 @@ async function rebuild(db: DatabaseSync, id: number, pressure: () => number) {
           !edit.run(
             v.sources,
             v.searchable,
+            v.adult,
             film,
             v.name,
             v.category,
@@ -75,6 +76,7 @@ async function rebuild(db: DatabaseSync, id: number, pressure: () => number) {
             v.sources,
             v.searchable,
             v.updated,
+            v.adult,
           )
       }
       advance.run(rows.at(-1)!.film, rows.length, id)

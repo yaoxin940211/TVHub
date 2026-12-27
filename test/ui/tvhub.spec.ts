@@ -481,7 +481,8 @@ phoneTest('管理员切换成人影片，刷新后保持设置并限制已有链
   const headers = { 'X-TVHub': '1' }
   const post = (showAdult: unknown, extra: Record<string, string> = headers) =>
     page.request.post('/api/admin/adult', { headers: extra, data: { showAdult } })
-  const find = async () => (await (await page.request.get('/api/vod?q=分级测试样片')).json()).items
+  const find = async () =>
+    (await (await page.request.get('/api/vod?category=里番&q=分级测试样片')).json()).items
   expect((await post(true)).status()).toBe(401)
   expect(await find()).toHaveLength(0)
   await page.goto('/admin')
@@ -502,6 +503,34 @@ phoneTest('管理员切换成人影片，刷新后保持设置并限制已有链
   await page.reload()
   await settings.click()
   await expect(toggle).toBeChecked()
+  await page.setViewportSize({ width: 375, height: 780 })
+  await page.goto('/vod')
+  const posters = page.locator('.poster')
+  const tab = page.getByRole('button', { name: '里番', exact: true })
+  await expect(posters).toHaveCount(4)
+  await expect(posters.filter({ hasText: '分级测试样片' })).toHaveCount(0)
+  await tab.click()
+  await expect(tab).toHaveAttribute('aria-pressed', 'true')
+  await expect(posters).toHaveCount(1)
+  await expect(posters).toContainText('分级测试样片')
+  expect(new URL(page.url()).searchParams.get('category')).toBe('里番')
+  const input = page.getByLabel('搜索片名、演员或导演')
+  await input.fill('分级测试')
+  await input.press('Enter')
+  await expect(page).toHaveURL(/q=/)
+  await expect(posters).toHaveCount(1)
+  await expect(page.getByLabel('精选影片')).toHaveCount(0)
+  await posters.locator('.save').click()
+  await page.getByRole('button', { name: '全部', exact: true }).click()
+  await expect(input).toHaveValue('')
+  await expect(posters).toHaveCount(4)
+  await page.goto('/vod?view=1')
+  await expect(tab).toBeVisible()
+  await expect(posters).toHaveCount(0)
+  await tab.click()
+  await expect(posters).toContainText('分级测试样片')
+  await page.goto('/admin')
+  await settings.click()
   const [movie] = await find()
   const detail = '/api/vod/' + movie.film
   const data = await (await page.request.get(detail)).json()
@@ -509,6 +538,10 @@ phoneTest('管理员切换成人影片，刷新后保持设置并限制已有链
   await toggle.click()
   await expect(toggle).not.toBeChecked()
   expect(await find()).toHaveLength(0)
+  await page.goto('/vod?category=里番')
+  await expect(posters).toHaveCount(4)
+  await expect(tab).toHaveCount(0)
+  await expect(page).toHaveURL(/\/vod$/)
   for (const url of [detail, detail + '/poster', path])
     expect((await page.request.get(url)).status()).toBe(404)
 })
@@ -519,8 +552,8 @@ phoneTest('管理员可预览关键词、管理片源黑白名单并单独放行
   const data = { kind: 'keywords', words: ['星海'] }
   const post = (body: object, h: Record<string, string> = headers) =>
     page.request.post(api, { data: body, headers: h })
-  const count = async (q: string) =>
-    (await (await page.request.get('/api/vod?q=' + encodeURIComponent(q))).json()).total
+  const count = async (q: string, category = '') =>
+    (await (await page.request.get('/api/vod?' + new URLSearchParams({ q, category }))).json()).total
   expect((await page.request.get(api)).status()).toBe(401)
   expect((await page.request.get(api + '/films?q=分级')).status()).toBe(401)
   expect((await page.request.post(api + '/preview', { data, headers })).status()).toBe(401)
@@ -545,10 +578,11 @@ phoneTest('管理员可预览关键词、管理片源黑白名单并单独放行
   page.once('dialog', (dialog) => dialog.accept())
   await source.selectOption('show')
   await expect(source).toHaveValue('show')
-  expect(await count('分级测试样片')).toBe(1)
+  expect(await count('分级测试样片')).toBe(0)
+  expect(await count('分级测试样片', '里番')).toBe(1)
   await source.selectOption('auto')
   await expect(source).toHaveValue('auto')
-  expect(await count('分级测试样片')).toBe(0)
+  expect(await count('分级测试样片', '里番')).toBe(0)
   await button('单片例外').click()
   await page.getByLabel('搜索片库影片').fill('分级测试')
   await button('搜索影片').click()
@@ -557,7 +591,8 @@ phoneTest('管理员可预览关键词、管理片源黑白名单并单独放行
   await expect(page.getByText(/模拟片库 · 自动识别为成人影片/)).toBeVisible()
   await film.selectOption('show')
   await expect(film).toHaveValue('show')
-  expect(await count('分级测试样片')).toBe(1)
+  expect(await count('分级测试样片')).toBe(0)
+  expect(await count('分级测试样片', '里番')).toBe(1)
   await button('关键词屏蔽').click()
   const words = page.getByLabel('屏蔽关键词')
   await words.fill('星海，星海')
@@ -579,7 +614,7 @@ phoneTest('管理员可预览关键词、管理片源黑白名单并单独放行
   await words.fill('')
   await button('清空关键词').click()
   await expect.poll(() => count('星海')).toBe(1)
-  expect(await count('分级测试样片')).toBe(0)
+  expect(await count('分级测试样片', '里番')).toBe(0)
 })
 
 phoneTest('只有管理员可修改手机下载保留时间，保存后刷新生效且不缩短已有任务', async ({ page, preview }) => {

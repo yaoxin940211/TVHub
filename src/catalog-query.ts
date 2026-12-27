@@ -4,7 +4,7 @@ import type { RulePage, RuleSearch } from './shared/vod-rules.ts'
 import { searchTerms } from './search-index.ts'
 import type { Route } from './vod.ts'
 import { episodeIssues, versionOf } from './quality.ts'
-import type { Film } from './shared/vod.ts'
+import { adultTabName, type Film } from './shared/vod.ts'
 
 export type TitleQuery = {
   where: string[]
@@ -41,7 +41,14 @@ export type CatalogResults = {
   preview: number
   quality: Record<string, QualitySample>
   titles: Cards
-  web: Cards & { years: string[]; areas: string[]; pages: number; feature?: Film; featuredMovies?: Film[] }
+  web: Cards & {
+    adultTab: boolean
+    years: string[]
+    areas: string[]
+    pages: number
+    feature?: Film
+    featuredMovies?: Film[]
+  }
   stats: {
     titles: number
     multiple: number
@@ -55,22 +62,25 @@ export function reader(db: DatabaseSync) {
   const tooManyEdits = indexed && db.prepare('SELECT 1 FROM vod_documents WHERE dirty=1 LIMIT 1 OFFSET 8192')
   const clean = indexed && db.prepare('SELECT 1 FROM vod_documents WHERE dirty=1 LIMIT 1')
   const visibility = db.prepare('SELECT show_adult,rules_version FROM vod_settings WHERE id=1')
-  let options: { years: string[]; areas: string[]; at: number; revision: string } | undefined
-  function facets() {
-    const state = visibility.get()!
-    const revision = state.show_adult + '/' + state.rules_version
+  const hasAdult = db.prepare('SELECT 1 FROM vod_titles WHERE adult=1 LIMIT 1')
+  type Scope = 'adult=1' | 'adult=0' | ''
+  const facetsByTab = new Map<Scope, { years: string[]; areas: string[]; at: number; revision: string }>()
+  function facets(scope: Scope, revision: string) {
+    let options = facetsByTab.get(scope)
     if (!options || options.revision !== revision || Date.now() - options.at > 30000) {
+      const filter = scope ? ' AND ' + scope : ''
       const years = db
-        .prepare("SELECT DISTINCT year FROM vod_titles WHERE year<>'' ORDER BY year DESC")
+        .prepare(`SELECT DISTINCT year FROM vod_titles WHERE year<>''${filter} ORDER BY year DESC`)
         .all()
         .map((r) => String(r.year))
       const areas = db
         .prepare(
-          "SELECT region FROM vod_titles WHERE region<>'' GROUP BY region ORDER BY count(*) DESC LIMIT 20",
+          `SELECT region FROM vod_titles WHERE region<>''${filter} GROUP BY region ORDER BY count(*) DESC LIMIT 20`,
         )
         .all()
         .map((r) => String(r.region))
       options = { years, areas, at: Date.now(), revision }
+      facetsByTab.set(scope, options)
     }
     return { years: options.years, areas: options.areas }
   }
@@ -157,9 +167,13 @@ export function reader(db: DatabaseSync) {
   function web(req: WebQuery): CatalogResults['web'] {
     const where: string[] = [],
       args: string[] = []
+    const state = visibility.get()!
+    const hasAdultTitles = !!hasAdult.get()
+    const adultTab = state.show_adult === 1 || hasAdultTitles
+    const adult = req.category === adultTabName
     const search = (req.q || '').trim().slice(0, 80)
     for (const key of ['category', 'year'] as const) {
-      if (req[key]) {
+      if (req[key] && !(adult && key === 'category')) {
         where.push(key + '=?')
         args.push(req[key])
       }
@@ -178,6 +192,10 @@ export function reader(db: DatabaseSync) {
     }
     const page = Math.max(1, Math.min(100000, Math.floor(Number(req.page) || 1)))
     const limit = req.ids ? 100 : 24
+    const home = !adult && !req.view && !req.ids && (Boolean(search) || (page === 1 && !where.length))
+    // Preserve the covering facet indexes and short-query FTS fast path when nothing needs excluding.
+    const scope = adult ? 'adult=1' : hasAdultTitles ? 'adult=0' : ''
+    if (scope) where.push(scope)
     const result = titles({
       where,
       args,
@@ -186,9 +204,9 @@ export function reader(db: DatabaseSync) {
       limit,
       offset: (page - 1) * limit,
     })
-    const home = !req.view && !req.ids && (Boolean(search) || (page === 1 && !where.length))
     const feature = home
-      ? (db.prepare(fields + "WHERE name='流浪地球2' AND year='2023' LIMIT 1").get() as Film | undefined)
+      ? (db.prepare(fields + "WHERE adult=0 AND name='流浪地球2' AND year='2023' LIMIT 1").get() as
+          Film | undefined)
       : undefined
     let featuredMovies: Film[] | undefined
     if (home) {
@@ -196,7 +214,7 @@ export function reader(db: DatabaseSync) {
       // without images. Results stay independent from the search filter.
       featuredMovies = db
         .prepare(
-          `SELECT * FROM (${fields} WHERE category='电影'
+          `SELECT * FROM (${fields} WHERE adult=0 AND category='电影'
         ORDER BY sources DESC,updated DESC,film LIMIT 64) AS candidate
         ORDER BY EXISTS (SELECT 1 FROM vod_visible v JOIN sources s ON v.source=s.id
           WHERE s.enabled=1 AND v.film=candidate.film AND v.poster<>'') DESC,
@@ -205,10 +223,17 @@ export function reader(db: DatabaseSync) {
         .all() as unknown as Film[]
       if (!featuredMovies.length)
         featuredMovies = db
-          .prepare(fields + 'ORDER BY sources DESC,updated DESC,film LIMIT 5')
+          .prepare(fields + 'WHERE adult=0 ORDER BY sources DESC,updated DESC,film LIMIT 5')
           .all() as unknown as Film[]
     }
-    return { ...result, ...facets(), feature, featuredMovies, pages: Math.ceil(result.total / limit) }
+    return {
+      ...result,
+      adultTab,
+      ...facets(scope, state.show_adult + '/' + state.rules_version),
+      feature,
+      featuredMovies,
+      pages: Math.ceil(result.total / limit),
+    }
   }
   function stats(): CatalogResults['stats'] {
     const row = db.prepare('SELECT count(*) n,coalesce(sum(sources>1),0) m FROM vod_titles').get()!

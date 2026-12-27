@@ -43,7 +43,9 @@ export type RecordItem = {
   at: number
 }
 
+export const adultTabName = '里番'
 export type VodPageResult = {
+  adultTab: boolean
   items: Film[]
   total: number
   pages: number

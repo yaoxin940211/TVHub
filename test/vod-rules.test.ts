@@ -125,21 +125,21 @@ test('只有总开关的旧库升级保留设置，片源规则重启后继续�
   }
   const upgraded = openDatabase(path, { defaults: false })
   try {
-    assert.equal(reader(upgraded).web({}).total, 1)
+    assert.equal(reader(upgraded).web({ category: '里番' }).total, 1)
     const rule = { kind: 'source', source, mode: 'hide' } as const
     applyRule(upgraded, rule)
-    assert.equal(reader(upgraded).web({}).total, 0)
+    assert.equal(reader(upgraded).web({ category: '里番' }).total, 0)
   } finally {
     upgraded.close()
   }
   const again = openDatabase(path, { defaults: false })
   try {
-    assert.equal(reader(again).web({}).total, 0)
+    assert.equal(reader(again).web({ category: '里番' }).total, 0)
     assert.equal(readRules(again).sources[0].mode, 'hide')
     applyRule(again, { kind: 'source', source, mode: 'auto' })
-    assert.equal(reader(again).web({}).total, 1)
+    assert.equal(reader(again).web({ category: '里番' }).total, 1)
     again.exec('UPDATE vod_settings SET show_adult=0')
-    assert.equal(reader(again).web({}).total, 0)
+    assert.equal(reader(again).web({ category: '里番' }).total, 0)
     assert.equal(again.prepare('PRAGMA quick_check').get()?.quick_check, 'ok')
   } finally {
     again.close()
