@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import PhoneDownload from './PhoneDownload.vue'
+import { openPhone } from './phone-client'
 import {
   TvMinimalPlay,
   Clapperboard,
@@ -37,6 +39,8 @@ const isVod =
   /^\/vod\/?$/.test(location.pathname) ||
   (['/', '/index.html'].includes(location.pathname) && !params.has('view'))
 const isDownloads = isVod && params.has('downloads')
+const phone = ref<InstanceType<typeof PhoneDownload>>()
+provide(openPhone, (item) => phone.value?.open(item))
 const gotoVod = () => {
   location.href = '/vod'
 }
@@ -231,6 +235,7 @@ onUnmounted(() => {
         </a>
       </nav>
       <div class="right">
+        <PhoneDownload v-if="isVod && !isDownloads" ref="phone" />
         <div class="clock">
           {{ today }} <strong>{{ time(now) }}</strong>
         </div>

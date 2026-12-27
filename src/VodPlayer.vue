@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, inject, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import Hls from 'hls.js'
 import { local } from './transfer-client'
 import { bufferVod, defaultBuffer, type BufferSettings } from './vod-buffer'
@@ -17,14 +17,15 @@ import { versionTags, compatible } from './quality'
 import { useNext } from './playback/use-next'
 import { recordProgress } from './playback/progress'
 import { read } from './vod-client'
-import { Settings2, Pin, Lock, Unlock } from '@lucide/vue'
+import { Settings2, Pin, Lock, Unlock, Smartphone } from '@lucide/vue'
 import { ArrowLeft, Heart, SkipForward, RotateCcw, Layers, LayoutGrid, LoaderCircle } from '@lucide/vue'
 import { type Detail, type Part, type Source, request, historyList, save, position } from './vod-client'
 import { syncWarning } from './vod-client'
 import Downloads from './Downloads.vue'
-import PhoneDownload from './PhoneDownload.vue'
+import { openPhone } from './phone-client'
 import PlayerScreen from './PlayerScreen.vue'
 const props = defineProps<{ id: string; back: string; liked: boolean }>()
+const downloadToPhone = inject(openPhone)!
 const screen = ref<InstanceType<typeof PlayerScreen>>()
 defineEmits<{ like: [] }>()
 const film = ref<Detail>(),
@@ -526,7 +527,9 @@ onBeforeUnmount(() => {
               {{ [film.year, film.area, film.category, info].filter(Boolean).join(' · ') }}
             </div>
             <div class="row video-actions">
-              <PhoneDownload :film="film" :part="part" :line="line.name" />
+              <button class="phone-download" @click="downloadToPhone({ film, part, line })">
+                <Smartphone :size="16" />下载到手机
+              </button>
               <button @click="options?.showModal()"><Settings2 :size="16" />播放设置</button>
             </div>
           </div>
@@ -671,6 +674,17 @@ onBeforeUnmount(() => {
 .video-actions {
   gap: 16px;
   white-space: nowrap;
+}
+.phone-download {
+  color: var(--accent);
+  background: var(--soft);
+  border-radius: 9px;
+  padding: 0 12px;
+  font-weight: 600;
+  min-height: 40px;
+}
+.phone-download:hover {
+  background: #20483f;
 }
 @media (max-width: 550px) {
   .video-actions {

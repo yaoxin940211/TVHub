@@ -1,62 +1,47 @@
-import type { PhoneDownload } from './shared/phone'
+import type { PhoneEntry } from './shared/phone'
+import type { Detail, Part, Source } from './shared/vod'
+import type { InjectionKey } from 'vue'
 
-type Selection = { film: string; path: string }
-type Job = { token?: string; pending?: Promise<PhoneDownload> }
+export type PhoneSelection = { film: Detail; line: Source; part: Part }
+export const openPhone: InjectionKey<(item: PhoneSelection) => void> = Symbol('手机下载中心')
 
 export class PhoneDownloadError extends Error {}
 
-export function createPhoneClient(api: string) {
-  const jobs = new Map<string, Job>()
-  const key = ({ film, path }: Selection) => film + ':' + path
+export function browserKey(create = true) {
+  const name = 'tvhub.phone.browser'
+  const stored = localStorage.getItem(name)
+  if (stored && /^[a-f0-9]{32}$/.test(stored)) return stored
+  if (!create) return
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+    n.toString(16).padStart(2, '0'),
+  ).join('')
+  localStorage.setItem(name, id)
+  return id
+}
 
-  async function release(token: string) {
-    await fetch(api + '/' + token + '/cancel', {
-      method: 'POST',
-      headers: { 'X-TVHub': '1' },
-      keepalive: true,
-    }).catch(() => {})
-  }
-
-  async function refresh({ film, path }: Selection, job: Job) {
-    const signal = AbortSignal.timeout(20000)
-    const response = job.token
-      ? await fetch(api + '/' + job.token, { signal })
-      : await fetch(api, {
-          signal,
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-TVHub': '1' },
-          body: JSON.stringify({ film, path }),
-        })
-    const data: PhoneDownload = await response.json()
-    if (!response.ok || data.state === 'failed') {
-      if (response.status === 404 || data.state === 'failed') job.token = undefined
-      if (data.token) void release(data.token)
-      throw new PhoneDownloadError(data.error || '准备失败，请更换线路')
-    }
-    job.token = data.token
+export function createPhoneClient(api: string, device: string) {
+  async function request(path: string, body?: object) {
+    const response = await fetch(api + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'X-TVHub': '1', 'X-TVHub-Phone': device, 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      keepalive: !!body,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(20000),
+    })
+    if (response.status === 204) return
+    const data = await response.json().catch(() => null)
+    if (!response.ok || !data) throw new PhoneDownloadError(data?.error || '请求失败，请稍后重试')
     return data
   }
-
-  function read(selection: Selection) {
-    const id = key(selection)
-    const job: Job = jobs.get(id) ?? {}
-    // 关闭后立即重开时，首次申请可能还没有返回凭据。
-    if (job.pending) return job.pending
-    jobs.set(id, job)
-    job.pending = refresh(selection, job).finally(() => {
-      job.pending = undefined
-      if (!job.token && jobs.get(id) === job) jobs.delete(id)
-    })
-    return job.pending
+  return {
+    list: (): Promise<PhoneEntry[]> => request('/center'),
+    async add(film: string, paths: string[]): Promise<PhoneEntry[]> {
+      if (paths.length === 1) return [await request('', { film, path: paths[0] })]
+      return request('/batch', { film, paths })
+    },
+    cancel: async (token: string): Promise<void> => {
+      await request('/' + token + '/cancel', {})
+    },
   }
-
-  async function cancel(selection: Selection) {
-    const id = key(selection)
-    const job = jobs.get(id)
-    if (!job) return
-    jobs.delete(id)
-    if (!job.token) await job.pending?.catch(() => {})
-    if (job.token) await release(job.token)
-  }
-  return { read, cancel }
 }

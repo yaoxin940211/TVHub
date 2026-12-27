@@ -139,36 +139,90 @@ test.describe('触屏下载', () => {
   test('关闭手机下载后可继续查看原进度，取消准备才释放任务', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     const requests: string[] = []
+    let done = 263
+    let selection = { film: '', path: '' }
     await page.route('**/api/phone-downloads**', (route) => {
       const path = new URL(route.request().url()).pathname.split('/phone-downloads')[1]
       requests.push(route.request().method() + path)
       if (path.endsWith('/cancel')) return route.fulfill({ status: 204 })
-      return route.fulfill({
-        json: {
-          token: 'original',
-          mode: 'merge',
-          state: 'preparing',
-          done: path ? 300 : 263,
-          total: 1703,
-          bytes: 215600000,
-        },
-      })
+      if (!path) selection = route.request().postDataJSON()
+      const info = {
+        film: selection.film,
+        part: selection.path.slice('/media/'.length),
+        title: '远山与河流',
+        token: 'original',
+        mode: 'merge',
+        state: 'preparing',
+        done,
+        total: 1703,
+        bytes: 215600000,
+      }
+      return route.fulfill({ json: path ? [info] : info })
     })
     await page.goto('/')
     const href = await page.locator('.poster a[title="远山与河流"]').getAttribute('href')
     await page.goto(href!)
     const open = page.getByRole('button', { name: '下载到手机', exact: true })
-    const dialog = page.getByRole('dialog', { name: '下载到手机' })
+    const dialog = page.getByRole('dialog', { name: '手机下载中心' })
     await open.tap()
     await expect(dialog.getByRole('status')).toContainText('263 / 1703')
     await dialog.getByLabel('关闭手机下载').tap()
     await expect(dialog).toBeHidden()
+    done = 300
     await open.tap()
     await expect(dialog.getByRole('status')).toContainText('300 / 1703')
     expect(requests.filter((r) => r.startsWith('POST'))).toEqual(['POST'])
     await dialog.getByRole('button', { name: '取消准备' }).tap()
-    await expect.poll(() => requests.at(-1)).toBe('POST/original/cancel')
+    await expect
+      .poll(() => requests.filter((r) => r.startsWith('POST')))
+      .toEqual(['POST', 'POST/original/cancel'])
     await expect(dialog).toBeHidden()
+  })
+
+  test('批量勾选分集，切换影片和刷新后可从顶部继续逐集保存', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 680 })
+    await page.route('**/api/status', (r) => r.fulfill({ json: { api: 2, service: 'TVHub', local: false } }))
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="山谷日记"]').getAttribute('href')
+    const movie = await page.locator('.poster a[title="星海列车"]').getAttribute('href')
+    await page.goto(href!)
+    const open = page.getByRole('button', { name: '下载到手机', exact: true })
+    await open.tap()
+    const dialog = page.getByRole('dialog', { name: '手机下载中心' })
+    const parts = dialog.locator('.parts button')
+    await expect(parts.first()).toHaveAttribute('aria-pressed', 'true')
+    await parts.nth(1).tap()
+    const batch = page.waitForResponse((r) => r.url().endsWith('/phone-downloads/batch'))
+    await dialog.getByRole('button', { name: '加入下载中心 · 2 集' }).tap()
+    expect((await batch).ok()).toBeTruthy()
+    const jobs = dialog.getByRole('listitem')
+    await expect(jobs).toHaveCount(2)
+    await expect(jobs.first()).toContainText('第1集')
+    await expect(jobs.nth(1)).toContainText('第2集')
+    await dialog.getByLabel('关闭手机下载').tap()
+    await open.tap()
+    await expect(parts.nth(1)).toBeDisabled()
+    await dialog.getByLabel('关闭手机下载').tap()
+    await page.goto(movie!)
+    await open.tap()
+    await expect(jobs).toHaveCount(3)
+    await page.reload()
+    await page.getByRole('button', { name: '手机下载中心' }).tap()
+    await expect(jobs).toHaveCount(3)
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321)
+    for (const n of [1, 2]) {
+      const job = jobs.filter({ hasText: '第' + n + '集' })
+      const save = page.waitForEvent('download')
+      await job.getByRole('link', { name: '保存 MP4' }).tap()
+      const file = await save
+      expect(file.suggestedFilename()).toContain('第' + n + '集')
+      expect(await file.failure()).toBeNull()
+      await job.getByRole('button', { name: '移除' }).tap()
+      await expect(job).toHaveCount(0)
+    }
+    await expect(jobs).toHaveCount(1)
+    await expect(jobs).toContainText('星海列车')
   })
 
   for (const [title, mode] of [
@@ -199,7 +253,7 @@ test.describe('触屏下载', () => {
       await button.tap()
       const ticket = await (await response).json()
       expect(ticket.mode).toBe(mode)
-      const dialog = page.getByRole('dialog', { name: '下载到手机' })
+      const dialog = page.getByRole('dialog', { name: '手机下载中心' })
       const save = dialog.getByRole('link', { name: '保存 MP4' })
       await expect(save).toBeVisible({ timeout: 20000 })
       if (mode === 'merge') {

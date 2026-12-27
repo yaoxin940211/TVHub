@@ -169,12 +169,12 @@ test('加密或直播清单不可下载，失败后不会留下成片', async (t
   assert.deepEqual(readdirSync(directory), [])
 })
 
-test('重开手机下载复用同一凭据和分片进度，只有明确取消才停止准备', async (t) => {
-  let starts = 0
+const device = 'a'.repeat(32)
+
+test('手机下载中心按浏览器隔离，重开保留进度，多次提交同一分集只占一个位置', async (t) => {
   let stopped = false
   const { url, hls, mp4 } = await setup(t, {
     prepare: async (_url, _work, _file, signal, report) => {
-      starts++
       report({ done: 263, total: 1703, bytes: 215600000, merging: false }, 215600000)
       try {
         await wait(30000, null, { signal })
@@ -184,31 +184,157 @@ test('重开手机下载复用同一凭据和分片进度，只有明确取消�
       return 0
     },
   })
-  const client = createPhoneClient(url)
-  const [first, reopened] = await Promise.all([client.read(hls), client.read(hls)])
-  assert.equal(reopened.token, first.token)
-  assert.notEqual((await client.read(mp4)).token, first.token)
-  const progress = await client.read(hls)
-  assert.equal(progress.token, first.token)
-  assert.equal(progress.done, 263)
-  assert.equal(starts, 1)
+  const client = createPhoneClient(url, device)
+  const [first, reopened] = await Promise.all([
+    client.add(hls.film, [hls.path]),
+    client.add(hls.film, [hls.path]),
+  ])
+  assert.equal(first[0].token, reopened[0].token)
+  await client.add(mp4.film, [mp4.path])
+  const other = createPhoneClient(url, 'b'.repeat(32))
+  assert.deepEqual(await other.list(), [])
+  assert.equal((await fetch(url + '/center')).status, 403)
+  const entries = await createPhoneClient(url, device).list()
+  assert.equal(entries.length, 2)
+  assert.equal(entries[0].done, 263)
+  assert.equal(entries[1].mode, 'direct')
+  assert(!/https?:|merge-|fingerprint|queue|\/media\/|"path"/i.test(JSON.stringify(entries)))
+  await assert.rejects(other.cancel(entries[0].token))
   assert(!stopped)
-  await client.cancel(hls)
+  await client.cancel(entries[0].token)
   assert(stopped)
-  assert.equal((await fetch(url + '/' + first.token)).status, 404)
+  assert.equal((await fetch(url + '/' + entries[0].token)).status, 404)
 })
 
-test('首次请求返回前取消手机下载也能释放任务，过期后需明确重试', async (t) => {
+test('手机多集请求逐项检查片库、来源和数量，拒绝时不留下部分任务', async (t) => {
   let now = 1
-  const { url, mp4 } = await setup(t, { now: () => now })
-  const client = createPhoneClient(url)
-  const pending = client.read(mp4)
-  await client.cancel(mp4)
-  assert.equal((await fetch(url + '/' + (await pending).token)).status, 404)
-  const next = await client.read(mp4)
+  const { url, mp4, post } = await setup(t, { now: () => now })
+  const client = createPhoneClient(url, device)
+  const body = { film: mp4.film, paths: [mp4.path] }
+  assert.equal((await post(body, url + '/batch')).status, 403)
+  for (const headers of [
+    { 'X-TVHub': '0', Origin: '' },
+    { 'X-TVHub': '1', Origin: 'http://example.org' },
+  ]) {
+    const r = await fetch(url + '/batch', {
+      method: 'POST',
+      headers: { ...headers, 'X-TVHub-Phone': device, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(r.status, 403)
+  }
+  for (const paths of [
+    [mp4.path, 'https://example.org/a.mp4'],
+    [mp4.path, '/media/v999-0-0.mp4'],
+    Array(17).fill(mp4.path),
+  ]) {
+    await assert.rejects(client.add(mp4.film, paths))
+  }
+  assert.deepEqual(await client.list(), [])
+  const [first] = await client.add(mp4.film, [mp4.path, mp4.path])
+  assert.equal((await client.list()).length, 1)
   now += 16 * 60000
-  await assert.rejects(client.read(mp4), /已过期/)
-  assert.notEqual((await client.read(mp4)).token, next.token)
+  assert.deepEqual(await client.list(), [])
+  assert.notEqual((await client.add(mp4.film, [mp4.path]))[0].token, first.token)
+})
+
+function series(db: ReturnType<typeof openDatabase>, film: string, count: number) {
+  const episodes = Array.from({ length: count }, (_, i) => ({
+    label: '第' + (i + 1) + '集',
+    url: 'https://media.tvhub.test/' + i + '.m3u8',
+  }))
+  db.prepare('UPDATE vod SET routes=? WHERE film=?').run(JSON.stringify([{ code: '主线', episodes }]), film)
+  return [...downloadOptions(db, film).keys()]
+}
+
+test('手机临时名额用完时等候，移除或过期后补位，跨设备共用的视频保留到最后', async (t) => {
+  let now = 1,
+    starts = 0
+  const { url, hls, db, mp4 } = await setup(t, {
+    now: () => now,
+    prepare: async (_url, _work, file) => {
+      starts++
+      writeFileSync(file, 'mock')
+      return 4
+    },
+  })
+  const paths = series(db, hls.film, 16)
+  const client = createPhoneClient(url, device)
+  const other = createPhoneClient(url, 'b'.repeat(32))
+  const [shared] = await other.add(hls.film, [paths[0]])
+  const jobs = await client.add(hls.film, paths.slice(0, 15))
+  await assert.rejects(client.add(mp4.film, [mp4.path]), /16 集/)
+  const list = await client.list()
+  assert.equal(starts, 4)
+  assert(list[4].waitingForSpace)
+  assert.equal(list[0].minutesLeft, 15)
+  await client.cancel(jobs[0].token)
+  assert.equal(starts, 4)
+  assert.equal(await (await fetch(url + '/' + shared.token + '/file')).text(), 'mock')
+  await other.cancel(shared.token)
+  assert.equal(starts, 5)
+  now += 10 * 60000
+  const waiting = await client.list()
+  assert.equal(waiting[0].minutesLeft, 5)
+  assert.equal(waiting[3].state, 'ready')
+  now += 6 * 60000
+  const resumed = await client.list()
+  assert.equal(resumed.length, 10)
+  assert.equal(resumed[0].token, jobs[5].token)
+  assert.equal(resumed[0].state, 'preparing')
+  assert.equal(starts, 8 + 1)
+})
+
+test('手机后台按顺序准备两集，取消、失败、完成后自动补位，轮到时复核来源', async (t) => {
+  const starts: string[] = []
+  const finish: Array<(success: boolean) => void> = []
+  let active = 0,
+    peak = 0
+  const { url, hls, db } = await setup(t, {
+    prepare: async (source, _work, _file, signal) => {
+      starts.push(new URL(source).pathname)
+      peak = Math.max(++active, peak)
+      try {
+        const ok = await new Promise<boolean>((resolve) => {
+          finish.push(resolve)
+          signal.addEventListener('abort', () => resolve(false), { once: true })
+        })
+        if (!ok) throw Error('失败')
+        return 10
+      } finally {
+        active--
+      }
+    },
+  })
+  const client = createPhoneClient(url, device)
+  const paths = series(db, hls.film, 7)
+  const jobs = await client.add(hls.film, paths)
+  assert.deepEqual(
+    jobs.map((j) => j.state),
+    ['preparing', 'preparing', ...Array(5).fill('queued')],
+  )
+  assert.equal((await fetch(url + '/' + jobs[2].token + '/file')).status, 409)
+  await client.cancel(jobs[2].token)
+  await client.cancel(jobs[0].token)
+  async function started(n: number) {
+    for (let i = 0; i < 50 && starts.length < n; i++) await wait(10)
+    assert.equal(starts.length, n)
+  }
+  await started(3)
+  finish[1](false)
+  await started(4)
+  finish[2](true)
+  await started(5)
+  db.exec('UPDATE sources SET enabled=0')
+  finish[3](true)
+  finish[4](true)
+  const entries = await client.list()
+  assert.deepEqual(
+    entries.map((j) => j.state),
+    ['failed', 'ready', 'ready', 'ready', 'failed'],
+  )
+  assert.deepEqual(starts, ['/0.m3u8', '/1.m3u8', '/3.m3u8', '/4.m3u8', '/5.m3u8'])
+  assert.equal(peak, 2)
 })
 
 test('同一清单只合并一次，取消最后一台设备后才中断并清理临时文件', async (t) => {
