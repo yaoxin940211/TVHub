@@ -14,6 +14,7 @@ import {
   Trash2,
 } from '@lucide/vue'
 import { deleteHistory, historyList, loadViewer, position, viewer, type Film } from './vod-client'
+import { adultTabName } from './shared/vod'
 import { useVodLibrary } from './use-vod-library'
 import VodCarousel from './VodCarousel.vue'
 const ready = ref(false),
@@ -95,7 +96,7 @@ async function refreshHistory() {
   try {
     if (viewer.value) await loadViewer()
     history.value = historyList()
-    if (props.view === 2) await load()
+    if (props.view === 2 || category.value === adultTabName) await load()
   } catch {
     loginError.value = '暂时无法更新观看进度'
   } finally {
@@ -172,7 +173,9 @@ onBeforeUnmount(() => {
           <div class="search">
             <Search :size="17" />
             <input
-              placeholder="搜索片名、演员或导演"
+              :placeholder="
+                category === adultTabName ? '在里番中搜索片名、演员或导演' : '搜索片名、演员或导演'
+              "
               aria-label="搜索片名、演员或导演"
               v-model="draft"
               @keydown.enter="search"
@@ -186,8 +189,14 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="row choices">
-        <div class="tabs">
-          <button v-for="c in categories" :key="c" @click="category = c" :class="{ chosen: c === category }">
+        <div class="tabs" :class="{ extended: categories.includes(adultTabName) }">
+          <button
+            v-for="c in categories"
+            :key="c"
+            @click="category = c"
+            :aria-pressed="c === category"
+            :class="{ chosen: c === category }"
+          >
             {{ c }}
           </button>
         </div>
@@ -264,11 +273,13 @@ onBeforeUnmount(() => {
         {{
           busy || syncing
             ? '正在加载片库…'
-            : q
-              ? '本地暂无匹配影片，可在管理后台按片名补采'
-              : view
-                ? '这里暂时没有影片'
-                : '暂无片目，请检查点播源'
+            : category === adultTabName
+              ? '里番暂无匹配影片'
+              : q
+                ? '本地暂无匹配影片，可在管理后台按片名补采'
+                : view
+                  ? '这里暂时没有影片'
+                  : '暂无片目，请检查点播源'
         }}
       </p>
       <div v-if="pages > 1" class="pager">
@@ -564,6 +575,14 @@ onBeforeUnmount(() => {
   }
 }
 @media (max-width: 490px) {
+  .tabs.extended {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0;
+  }
+  .tabs.extended button {
+    padding-inline: clamp(2px, 1.25vw, 6px);
+  }
   .posters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

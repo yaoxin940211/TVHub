@@ -77,18 +77,62 @@ test('成人影片默认隐藏，切换时同步更新搜索、精选、合并�
   }
   checkHidden()
   show(1)
-  assert.equal(r.web({}).total, 6)
-  assert.ok(r.web({}).areas.includes('测试地区'))
-  assert.equal(r.web({ q: '普通影片' }).items[0].sources, 2)
-  const film = r.web({ q: '测试动漫' }).items[0].film
+  const adult = { category: '里番' }
+  assert.equal(r.web({}).adultTab, true)
+  assert.equal(r.web({}).total, 1)
+  assert.equal(r.web({ category: '动漫' }).total, 0)
+  assert.equal(r.web({ q: '测试动漫' }).total, 0)
+  assert.ok(!r.web({}).areas.includes('测试地区'))
+  assert.ok(r.web(adult).areas.includes('测试地区'))
+  assert.equal(r.web(adult).total, 5)
+  assert.equal(r.web({ ...adult, q: '普通影片' }).items[0].sources, 2)
+  const film = r.web({ ...adult, q: '测试动漫', area: '测试地区' }).items[0].film
+  assert.equal(r.web({ ids: film }).total, 0)
+  assert.equal(r.web({ ...adult, ids: film }).total, 1)
+  assert.equal(r.web({ ...adult, q: '测试动漫' }).featuredMovies, undefined)
+  assert.deepEqual(
+    r.web({}).featuredMovies?.map((x) => x.name),
+    ['普通短剧'],
+  )
   updateSearch(db)
+  assert.equal(r.web({ q: '影片' }).total, 0)
+  assert.equal(r.web({ ...adult, q: '影片' }).total, 3)
   show(0)
+  assert.equal(r.web({}).adultTab, false)
+  assert.equal(r.web(adult).total, 0)
   assert.equal(r.web({ ids: film }).total, 0)
   checkHidden()
   updateSearch(db)
   checkHidden()
   storePage(db, 1, [row('标记影片', 2)], base)
   assert.equal(r.web({ q: '标记影片' }).total, 1)
+})
+
+test('里番单独分页，普通精选、搜索和收藏不混入成人片', (t) => {
+  const db = fixture()
+  t.after(() => db.close())
+  db.exec('UPDATE vod_settings SET show_adult=1')
+  storePage(
+    db,
+    1,
+    Array.from({ length: 28 }, (_, i) => ({
+      ...row(i ? '分级样片' + i : '流浪地球2', i),
+      vod_year: 2023,
+      vod_class: '18禁',
+    })),
+    base,
+  )
+  const r = reader(db)
+  const normal = r.web({})
+  assert.equal(normal.total, 0)
+  assert.equal(normal.feature, undefined)
+  assert.deepEqual(normal.featuredMovies, [])
+  const first = r.web({ category: '里番', year: '2023' })
+  assert.equal(first.items.length, 24)
+  assert.equal(first.pages, 2)
+  assert.equal(r.web({ category: '里番', page: '2' }).items.length, 4)
+  assert.equal(r.web({ view: '1', ids: first.items[0].film }).total, 0)
+  assert.equal(r.web({ view: '2', ids: first.items[0].film, category: '里番' }).total, 1)
 })
 
 test('中文索引覆盖单字、短词、标点和演员导演，未编入或已变化时与子串检索一致', (t) => {
@@ -179,6 +223,8 @@ test('后台查询线程同时支持片库、Emby、统计、停用和移除', a
   assert.equal((await emby()).total, 0)
   await maintenance({ action: 'adult', id: 0, show: true })
   assert.equal((await emby()).total, 1)
+  assert.equal((await readCatalog(db, 'web', { q: '分级样片' })).total, 0)
+  assert.equal((await readCatalog(db, 'web', { category: '里番', q: '分级样片' })).total, 1)
   await maintenance({ action: 'adult', id: 0, show: false })
   assert.equal((await emby()).total, 0)
   await maintenance({ action: 'toggle', id: 1 })

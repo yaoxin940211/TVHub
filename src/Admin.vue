@@ -563,7 +563,8 @@ onUnmounted(() => {
             </button>
           </div>
           <p id="adultHint" class="sub">
-            影响所有设备的网页和 Emby 片库。关闭时隐藏自动识别的成人影片。下方手动设置的规则始终生效。
+            影响所有设备的网页和 Emby
+            片库。网页只在「里番」页签展示成人影片。关闭后，仅显示下方规则明确放行的成人影片。
           </p>
           <p class="sub">自动识别可能有遗漏或误判。隐藏不会删除片库记录和已下载文件。</p>
           <p v-if="adultNotice" class="teal" role="status">{{ adultNotice }}</p>
