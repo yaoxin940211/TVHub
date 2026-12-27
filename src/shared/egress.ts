@@ -1,8 +1,25 @@
 export const routes = { primary: '直连', fallback: '代理', default: '默认出口' }
 export type Exit = keyof typeof routes
 export type MediaExit = Exclude<Exit, 'default'>
-export const categories = { primary: '必须直连', fallback: '必须代理', both: '双出口可用', unknown: '待确认' }
+export const categories = {
+  direct: '直连可用',
+  proxy: '代理可用',
+  both: '双出口可用',
+  primary: '必须直连',
+  fallback: '必须代理',
+  unknown: '待确认',
+}
 export type Category = keyof typeof categories
+export const sourceFilters = {
+  direct: categories.direct,
+  proxy: categories.proxy,
+  both: categories.both,
+  restricted: '地区限制',
+  unknown: categories.unknown,
+}
+export function categoryCount(counts: Record<Category, number>, key: Category | 'restricted') {
+  return key === 'restricted' ? counts.primary + counts.fallback : counts[key]
+}
 export type EvidenceRow = {
   host: string
   name: string

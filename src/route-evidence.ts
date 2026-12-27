@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Express } from 'express'
 import {
   categories,
+  categoryCount,
   type Category,
   type EvidencePage,
   type EvidenceRow,
@@ -15,9 +16,11 @@ type Evidence = Omit<EvidenceRow, 'category' | 'preferred'> & { onlyDirect: numb
 // 只有同一请求的地区拒绝和另一出口的成功配对才能确认为单出口。
 // 新的反例使旧结论失效，普通成功不会延长地区限制的有效期。
 const classify = `CASE
-  WHEN onlyDirect > max(proxy,denyDirect) AND onlyDirect >= ? THEN 'primary'
-  WHEN onlyProxy > max(direct,denyProxy) AND onlyProxy >= ? THEN 'fallback'
-  WHEN direct > denyDirect AND proxy > denyProxy AND min(direct,proxy) >= ? THEN 'both'
+  WHEN onlyDirect > max(proxy,denyDirect) AND onlyDirect >= $since THEN 'primary'
+  WHEN onlyProxy > max(direct,denyProxy) AND onlyProxy >= $since THEN 'fallback'
+  WHEN direct > denyDirect AND proxy > denyProxy AND min(direct,proxy) >= $since THEN 'both'
+  WHEN direct > denyDirect AND direct >= $since THEN 'direct'
+  WHEN proxy > denyProxy AND proxy >= $since THEN 'proxy'
   ELSE 'unknown' END`
 
 export function openEvidence(db: DatabaseSync) {
@@ -37,8 +40,8 @@ export function openEvidence(db: DatabaseSync) {
   const latest = db.prepare(`SELECT host,${classify} AS category, max(onlyProxy,onlyDirect) AS at FROM (
     SELECT host,max(direct) AS direct,max(proxy) AS proxy,max(denyDirect) AS denyDirect,
     max(denyProxy) AS denyProxy,max(onlyDirect) AS onlyDirect,max(onlyProxy) AS onlyProxy
-    FROM route_evidence WHERE updated>=? GROUP BY host)`)
-  for (const row of latest.all(since, since, since, since))
+    FROM route_evidence WHERE updated>=$since GROUP BY host)`)
+  for (const row of latest.all({ $since: since }))
     if (row.category === 'primary' || row.category === 'fallback')
       hints.set(String(row.host), { route: row.category, until: Number(row.at) + day })
 
@@ -108,29 +111,37 @@ export function openEvidence(db: DatabaseSync) {
       const { q, category } = req.query
       const search = typeof q === 'string' ? q.trim().slice(0, 120) : ''
       const selected =
-        typeof category === 'string' && Object.hasOwn(categories, category)
-          ? (category as Category)
-          : undefined
+        category === 'restricted'
+          ? category
+          : typeof category === 'string' && Object.hasOwn(categories, category)
+            ? (category as Category)
+            : undefined
       const page = Math.max(1, Math.min(1000000, Math.floor(Number(req.query.page) || 1)))
       const cutoff = Date.now() - day
-      const args = [cutoff, cutoff, cutoff, cutoff, search]
+      const args = { $since: cutoff, $search: search }
       const from = ` FROM (SELECT *, ${classify} AS category FROM route_evidence
-        WHERE updated>=? AND instr(lower(name||' '||line||' '||host),lower(?))>0)`
+        WHERE updated>=$since AND instr(lower(name||' '||line||' '||host),lower($search))>0)`
       try {
         persist()
-        const counts = { primary: 0, fallback: 0, both: 0, unknown: 0 }
-        for (const r of db
-          .prepare('SELECT category,count(*) AS n' + from + ' GROUP BY category')
-          .all(...args))
+        const counts = { direct: 0, proxy: 0, both: 0, primary: 0, fallback: 0, unknown: 0 }
+        for (const r of db.prepare('SELECT category,count(*) AS n' + from + ' GROUP BY category').all(args))
           counts[r.category as Category] = Number(r.n)
-        const total = selected ? counts[selected] : Object.values(counts).reduce((a, b) => a + b, 0)
-        if (selected) args.push(selected)
+        const total = selected
+          ? categoryCount(counts, selected)
+          : Object.values(counts).reduce((a, b) => a + b, 0)
+        const filter =
+          selected === 'restricted'
+            ? " WHERE category IN ('primary','fallback')"
+            : selected
+              ? ' WHERE category=$category'
+              : ''
+        const params = selected && selected !== 'restricted' ? { ...args, $category: selected } : args
         const sql =
           'SELECT name,line,host,category,direct,proxy,denyDirect,denyProxy,updated' +
           from +
-          (selected ? ' WHERE category=?' : '') +
+          filter +
           ' ORDER BY updated DESC,host,name,line LIMIT ? OFFSET ?'
-        const rows = db.prepare(sql).all(...args, pageSize, (page - 1) * pageSize) as unknown as EvidenceRow[]
+        const rows = db.prepare(sql).all(params, pageSize, (page - 1) * pageSize) as unknown as EvidenceRow[]
         for (const r of rows) {
           r.preferred = preferred(r.host)
           for (const k of ['direct', 'proxy', 'denyDirect', 'denyProxy'] as const) if (r[k] < cutoff) r[k] = 0

@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { RefreshCw, Search } from '@lucide/vue'
-import { categories, routes, type Category, type EvidencePage, type ExitPage } from './shared/egress'
+import { LockKeyhole, RefreshCw, Search } from '@lucide/vue'
+import {
+  categories,
+  categoryCount,
+  routes,
+  sourceFilters,
+  type EvidencePage,
+  type ExitPage,
+} from './shared/egress'
 
 const props = defineProps<{ api: (action: string) => Promise<ExitPage | EvidencePage> }>()
 const data = shallowRef<EvidencePage>()
 const query = ref('')
-const selected = ref<Category | ''>('')
+const selected = ref<keyof typeof sourceFilters | ''>('')
 const page = ref(1)
 const error = ref('')
 const loading = ref(false)
@@ -28,7 +35,7 @@ async function load() {
   try {
     const result = await props.api('egress/sources?' + params)
     if (id !== version) return
-    if (!('counts' in result)) throw Error('请重启 TVHub 后查看片源统计')
+    if (!('counts' in result) || !('direct' in result.counts)) throw Error('请重启 TVHub 后查看新版片源统计')
     data.value = result
     error.value = ''
     if (page.value > Math.max(1, pages.value)) page.value = Math.max(1, pages.value)
@@ -75,22 +82,24 @@ onBeforeUnmount(() => {
     <template v-if="data">
       <div class="counts">
         <button
-          v-for="(label, key) in categories"
+          v-for="(label, key) in sourceFilters"
           :key="key"
           :class="key"
           :aria-pressed="selected === key"
           @click="selected = selected === key ? '' : key"
         >
-          {{ label }}<strong>{{ data.counts[key] }}</strong>
+          <span><LockKeyhole v-if="key === 'restricted'" :size="14" aria-hidden="true" />{{ label }}</span>
+          <strong>{{ categoryCount(data.counts, key) }}</strong>
         </button>
       </div>
       <p class="sub">
         近 24
-        小时按影片或频道、线路和入口域名统计。点击分类筛选，再点一次显示全部。只有一边明确提示地区限制、同一次请求另一边收到数据，才标记为必须使用某个出口。
+        小时按影片或频道、线路和入口域名统计。只要一边收到数据，就会显示该出口可用。两边都没有确认成功，才显示待确认。
+        点击分类筛选，再点一次显示全部。
       </p>
       <div class="panel">
         <div class="heading">
-          <b>{{ selected ? categories[selected] : '全部片源' }} · {{ data.total }} 条</b>
+          <b>{{ selected ? sourceFilters[selected] : '全部片源' }} · {{ data.total }} 条</b>
           <span class="sub">域名偏好最多保留 24 小时</span>
         </div>
         <div v-for="r in data.rows" :key="JSON.stringify([r.name, r.line, r.host])" class="source">
@@ -127,7 +136,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <p class="sub">
-        只统计实际发生的请求，不主动测试另一个出口。双出口可用表示两边都收到过数据，不能保证整部影片都能播放。直连和代理对应配置的两个端口段。
+        只有同一次请求一边明确提示地区限制、另一边收到数据，才标为必须直连或必须代理。统计不会额外测试另一出口。收到数据不能保证整部影片都能播放。
       </p>
     </template>
     <p v-else-if="loading" class="sub" role="status">正在读取片源统计…</p>
@@ -172,7 +181,12 @@ input {
   padding-left: 36px;
 }
 .counts {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.counts button span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .counts button {
   display: flex;
@@ -192,15 +206,20 @@ input {
 .counts strong {
   font-size: 21px;
 }
+.direct,
 .primary {
   color: var(--accent);
 }
+.proxy,
 .fallback,
 .deny {
   color: #ffb881;
 }
 .both {
   color: #a6bfe8;
+}
+.restricted {
+  color: #e6b7ff;
 }
 .unknown {
   color: #bcc3cc;
@@ -236,12 +255,13 @@ time {
 .sub {
   line-height: 1.6;
 }
-@media (max-width: 840px) {
+@media (max-width: 940px) {
   .counts,
   .source {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 9px;
   }
+  .counts button:last-child,
   .source .title,
   time {
     grid-column: 1/-1;
