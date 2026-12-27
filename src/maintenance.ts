@@ -1,3 +1,4 @@
+import { applyRule } from './vod-rules.ts'
 import { changeSource } from './catalog-changes.ts'
 import { guideSuggestions } from './subscriptions.ts'
 import { gunzipSync } from 'node:zlib'
@@ -13,6 +14,10 @@ export async function applyMaintenance(
   onPage?: (value: SyncProgress) => void,
 ) {
   const { id } = task
+  if (task.action === 'rule') {
+    applyRule(db, task.rule)
+    return 1
+  }
   if (task.action === 'adult') {
     return Number(
       db.prepare('UPDATE vod_settings SET show_adult=? WHERE id=1').run(Number(task.show)).changes,

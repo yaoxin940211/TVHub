@@ -21,6 +21,7 @@ import { labelQuality } from './quality'
 import { useUpdates } from './use-updates'
 import type { AdminOverview, Source, Store } from './shared/admin'
 import { defaultPhoneHours, maxPhoneHours, validPhoneHours } from './shared/phone'
+const CatalogRules = defineAsyncComponent(() => import('./CatalogRules.vue'))
 const Monitor = defineAsyncComponent(() => import('./Monitor.vue'))
 const clientSettings = ref({ users: [] as { id: string; name: string }[], lan: [] as string[], port: 3000 })
 const stores = ref<Store[]>([])
@@ -504,29 +505,37 @@ onUnmounted(() => {
           <span class="teal" role="status" v-if="phoneNotice">{{ phoneNotice }}</span>
         </form>
       </section>
-      <section v-else-if="view === '片库设置'" class="panel cache">
-        <div class="row">
-          <h2><ShieldCheck :size="20" class="teal" />显示成人影片</h2>
-          <button
-            type="button"
-            class="visibility"
-            role="switch"
-            aria-label="显示成人影片"
-            aria-describedby="adultHint"
-            :aria-checked="showAdult"
-            :disabled="!!saving"
-            @click="changeAdult"
-          >
-            {{ saving === 'adult' ? '保存中…' : showAdult ? '已开启' : '已关闭' }}
-          </button>
-        </div>
-        <p id="adultHint" class="sub">
-          开启后，所有设备都能在网页和 Emby
-          片库中看到成人影片。关闭后隐藏相关影片和线路，保留片库记录和已下载文件。
-        </p>
-        <p class="sub">系统根据来源、分类、片名和备注识别，可能有遗漏或误判。</p>
-        <p v-if="adultNotice" class="teal" role="status">{{ adultNotice }}</p>
-      </section>
+      <div v-else-if="view === '片库设置'" class="catalog-settings">
+        <section class="panel cache">
+          <div class="row">
+            <h2><ShieldCheck :size="20" class="teal" />显示成人影片</h2>
+            <button
+              type="button"
+              class="visibility"
+              role="switch"
+              aria-label="显示成人影片"
+              aria-describedby="adultHint"
+              :aria-checked="showAdult"
+              :disabled="!!saving"
+              @click="changeAdult"
+            >
+              {{ saving === 'adult' ? '保存中…' : showAdult ? '已开启' : '已关闭' }}
+            </button>
+          </div>
+          <p id="adultHint" class="sub">
+            影响所有设备的网页和 Emby 片库。关闭时隐藏自动识别的成人影片。下方手动设置的规则始终生效。
+          </p>
+          <p class="sub">自动识别可能有遗漏或误判。隐藏不会删除片库记录和已下载文件。</p>
+          <p v-if="adultNotice" class="teal" role="status">{{ adultNotice }}</p>
+        </section>
+        <CatalogRules
+          :api="api"
+          :sources="sources"
+          :show-adult="showAdult"
+          :locked="!!saving"
+          @changed="load"
+        />
+      </div>
       <section v-else-if="isStore" class="panel stores">
         <h2>多仓订阅</h2>
         <p class="sub">
@@ -861,6 +870,15 @@ td.title {
 .stores .empty {
   text-align: center;
   padding: 32px 0;
+}
+.catalog-settings {
+  display: grid;
+  gap: 16px;
+  width: min(100%, 850px);
+  grid-template-columns: minmax(0, 1fr);
+}
+.catalog-settings .cache {
+  width: 100%;
 }
 .cache {
   padding: clamp(18px, 3vw, 30px);

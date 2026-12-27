@@ -1,5 +1,6 @@
 import type { ChannelList } from './shared/live.ts'
 import type { AdminOverview } from './shared/admin.ts'
+import { parseRule, readRules } from './vod-rules.ts'
 import { installAssets, catalogJson } from './assets.ts'
 import { StoreSubscriptions } from './stores.ts'
 import { subscriptions } from './subscriptions.ts'
@@ -138,6 +139,36 @@ export function createService(port: number, localOnly: boolean, development = fa
       res.json({ showAdult: show })
     } catch {
       res.status(500).json({ error: '未能保存片库设置' })
+    }
+  })
+  app.get('/api/admin/vod-rules', (_req, res) => res.json(readRules(db)))
+  app.get('/api/admin/vod-rules/films', async (req, res) => {
+    const q = String(req.query.q ?? '')
+      .trim()
+      .slice(0, 120)
+    const page = Math.max(1, Math.min(100000, Math.floor(Number(req.query.page) || 1)))
+    try {
+      res.json(await readCatalog(db, 'ruleFilms', { q, page }))
+    } catch {
+      res.status(503).json({ error: '片库暂时不可用，请稍后重试' })
+    }
+  })
+  app.post('/api/admin/vod-rules/preview', async (req, res) => {
+    try {
+      const rule = parseRule(req.body)
+      if (rule.kind !== 'keywords') throw Error('请填写要预览的关键词')
+      res.json({ matched: await readCatalog(db, 'preview', rule.words) })
+    } catch (e) {
+      res.status(400).json({ error: reason(e) })
+    }
+  })
+  app.post('/api/admin/vod-rules', async (req, res) => {
+    try {
+      const rule = parseRule(req.body)
+      await maintenance({ action: 'rule', id: 0, rule })
+      res.json(readRules(db))
+    } catch (e) {
+      res.status(400).json({ error: reason(e) })
     }
   })
   app.post('/api/admin/phone-retention', (req, res) => {
