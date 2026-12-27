@@ -17,6 +17,7 @@ import {
 import { choices, variant, defaultEpisode, type Choice } from './vod-selection'
 import { versionTags, compatible } from './quality'
 import { useNext } from './playback/use-next'
+import { useEpisodeSkip, type SkipSettings } from './playback/episode-skip'
 import { recordProgress } from './playback/progress'
 import { read } from './vod-client'
 import { Settings2, Pin, Lock, Unlock, Smartphone } from '@lucide/vue'
@@ -26,6 +27,7 @@ import { syncWarning } from './vod-client'
 import Downloads from './Downloads.vue'
 import { openPhone } from './phone-client'
 import PlayerScreen from './PlayerScreen.vue'
+import VodSettings from './VodSettings.vue'
 const props = defineProps<{ id: string; back: string; liked: boolean }>()
 const downloadToPhone = inject(openPhone)!
 const screen = ref<InstanceType<typeof PlayerScreen>>()
@@ -48,14 +50,23 @@ let hls: Hls | undefined,
   watchdog = 0,
   canSave = false,
   lastSaved = 0
-let pendingTime = 0
+let pendingTime: number | undefined
 let tune: ReturnType<typeof bufferVod> | undefined
 const mode = playbackMode()
 const buffering = ref(read<BufferSettings>('buffer', defaultBuffer))
 const locked = ref(read<string>('lock.' + props.id, ''))
 const picker = routePicker()
 const { tests, measuring } = picker
-const options = ref<HTMLDialogElement>()
+const options = ref<InstanceType<typeof VodSettings>>()
+const skip = useEpisodeSkip(read<SkipSettings | undefined>('skip.' + props.id, undefined))
+const { skipped, countdown } = skip
+const series = computed(() => {
+  if (!film.value || film.value.category === '电影' || !line.value || !part.value) return undefined
+  return variant(line.value, part.value).kind ? undefined : film.value.name
+})
+const canSkipCredits = computed(
+  () => !!(series.value && line.value && nextPart.value && !variant(line.value, nextPart.value).kind),
+)
 const cacheInfo = ref({ cached: 0, pinned: false })
 const cacheMessage = ref('')
 let report: ReturnType<typeof playbackReport> | undefined
@@ -99,10 +110,14 @@ function lockSource() {
   locked.value = locked.value ? '' : line.value?.id || ''
   save('lock.' + props.id, locked.value)
 }
-function applyBuffer() {
-  buffering.value.seconds = Math.min(240, Math.max(15, Number(buffering.value.seconds) || 90))
+function applySettings(buffer: BufferSettings, settings: SkipSettings) {
+  buffering.value = buffer
   save('buffer', buffering.value)
   tune?.(speed.value, buffering.value)
+  if (!series.value) return
+  skip.apply(settings, video.value)
+  save('skip.' + props.id, settings)
+  cancelNext()
 }
 async function checkCache(pin?: boolean) {
   const episode = part.value
@@ -144,7 +159,7 @@ async function autoPick() {
   const key = seq
   const choice = await select(line.value, part.value, undefined, video.value?.duration)
   if (choice && seq === key && (choice.source.id !== line.value.id || error.value))
-    await start(choice.source, choice.episode, video.value?.currentTime || pendingTime)
+    await start(choice.source, choice.episode, canSave ? video.value?.currentTime : pendingTime)
 }
 function resetWait() {
   window.clearTimeout(stallTimer)
@@ -215,7 +230,7 @@ function release() {
 async function start(
   source: Source,
   episode: Part,
-  offset = 0,
+  offset?: number,
   fallback = false,
   startedAt = performance.now(),
 ) {
@@ -223,6 +238,7 @@ async function start(
   const volume = video.value?.volume ?? 1
   const muted = video.value?.muted ?? false
   release()
+  skip.reset(fallback || (offset !== undefined && part.value?.key === episode.key))
   if (!fallback) {
     attempted.clear()
     expectedDuration = 0
@@ -238,7 +254,7 @@ async function start(
   cacheTimer = window.setInterval(() => void checkCache(), 12000)
   error.value = ''
   message.value = fallback ? '正在切换至' + source.name : '正在加载视频'
-  notice.value = offset > 1 ? '已续播至 ' + position(offset) : ''
+  notice.value = ''
   resolution.value = 0
   const token = seq
   await nextTick()
@@ -295,6 +311,7 @@ async function start(
   }
   timeout()
   v.onerror = () => void fail()
+  let positioning = false
   v.onloadedmetadata = () => {
     if (!current() || failing) return
     if (fallback && expectedDuration && !compatible(undefined, undefined, expectedDuration, v.duration)) {
@@ -303,7 +320,14 @@ async function start(
     }
     if (Number.isFinite(v.duration)) expectedDuration = v.duration
     v.playbackRate = speed.value
-    if (offset > 1 && offset < v.duration - 1) v.currentTime = offset
+    let at = offset ?? 0
+    if (series.value) at = skip.startAt(v.duration, offset)
+    else if (at <= 1 || at >= v.duration - 1) return
+    if (at > 0 && at < v.duration) {
+      positioning = true
+      v.currentTime = at
+      if (!skipped.value && at > 1) notice.value = '已续播至 ' + position(at)
+    }
   }
   v.onplaying = () => {
     if (!current() || failing) return
@@ -346,31 +370,37 @@ async function start(
     }, 1400)
   }
   v.onseeking = () => {
+    if (!current()) return
+    // WebKit may report the old time while the initial seek is in flight.
+    if (!positioning) skip.seek(v.currentTime, v.duration)
     resetWait()
     cancelNext()
     if (!v.paused) timeout()
   }
   v.onseeked = () => {
     if (current()) {
+      positioning = false
       if (v.readyState >= 3 || v.paused) clearTimeout(watchdog)
       remember()
     }
   }
-  v.ontimeupdate = () => {
-    if (!current() || failing) return
-    const now = Date.now()
-    if (now - lastSaved >= 3000) remember()
-    if (canSave && now - lastCheck >= 1000) {
-      lastCheck = now
-      void preloadNext(v)
-    }
-  }
-  v.onended = () => {
+  const finish = () => {
     if (!current()) return
     remember(true)
     canSave = false
     if (nextPart.value) playNext()
   }
+  v.ontimeupdate = () => {
+    if (!current() || failing) return
+    if (canSave && skip.update(v, canSkipCredits.value)) return finish()
+    const now = Date.now()
+    if (now - lastSaved >= 3000) remember()
+    if (canSave && now - lastCheck >= 1000) {
+      lastCheck = now
+      void preloadNext(v, canSkipCredits.value ? skip.endAt(v.duration) : v.duration)
+    }
+  }
+  v.onended = finish
   const play = async () => {
     if (!current()) return
     try {
@@ -395,7 +425,7 @@ async function start(
   const mediaPath = episode.local || episode.path
   if (mediaPath.endsWith('.m3u8') && Hls.isSupported()) {
     const engine = (hls = new Hls({
-      startPosition: offset > 1 ? offset : -1,
+      startPosition: offset && offset > 1 ? offset : -1,
       progressive: true,
       startFragPrefetch: true,
       maxBufferLength: 45,
@@ -430,10 +460,12 @@ function switchLine(source: Source) {
     locked.value = source.id
     save('lock.' + props.id, source.id)
   }
-  void start(source, same || defaultEpisode(source), same ? video.value?.currentTime || pendingTime : 0)
+  const at = canSave ? video.value?.currentTime : pendingTime
+  void start(source, same || defaultEpisode(source), same ? at : undefined)
 }
 function restart() {
   if (video.value) {
+    skipped.value = 0
     video.value.currentTime = 0
     pendingTime = 0
     notice.value = ''
@@ -480,7 +512,7 @@ onMounted(async () => {
     await start(
       choice?.source || source,
       choice?.episode || initial,
-      found ? saved.time : 0,
+      found && saved.time > 0 ? saved.time : undefined,
       false,
       startedAt,
     )
@@ -519,10 +551,22 @@ onBeforeUnmount(() => {
             :can-next="!!nextPart"
             :items="line.episodes.length > 1 ? line.episodes : undefined"
             :selected="part.key"
+            settings
+            @settings="options?.open()"
             @choose="chooseEpisode"
             @step="playNext"
           >
             <video :key="line.id + part.path + seq" ref="video" playsinline preload="auto"></video>
+            <div v-if="!message && !error && (countdown || skipped)" class="skip-prompt" role="status">
+              <template v-if="countdown">
+                {{ countdown }} 秒后播放下一集
+                <button @click="skip.keepCredits">继续看本集</button>
+              </template>
+              <template v-else>
+                已跳过片头 {{ position(skipped) }}
+                <button @click="restart">从头看</button>
+              </template>
+            </div>
             <div v-if="message || error" class="connecting" role="status">
               <LoaderCircle v-if="message" class="spin" />{{ error || message }}
               <button v-if="error" @click="start(line, part, pendingTime)">
@@ -549,7 +593,7 @@ onBeforeUnmount(() => {
               >
                 <Smartphone :size="16" />下载到手机
               </button>
-              <button @click="options?.showModal()"><Settings2 :size="16" />播放设置</button>
+              <button @click="options?.open()"><Settings2 :size="16" />播放设置</button>
             </div>
           </div>
           <div v-if="line.provider" class="row cache-note">
@@ -629,24 +673,14 @@ onBeforeUnmount(() => {
           </div>
         </section>
       </div>
-      <dialog ref="options" class="options" aria-label="播放设置">
-        <h2>播放设置</h2>
-        <label
-          >缓冲模式
-          <select v-model="buffering.mode" @change="applyBuffer">
-            <option value="fast">极速启动</option>
-            <option value="auto">智能缓冲</option>
-            <option value="large">大缓冲防卡顿</option>
-            <option value="custom">自定义</option>
-          </select>
-        </label>
-        <label v-if="buffering.mode === 'custom'"
-          >目标秒数
-          <input type="number" min="15" max="240" v-model.number="buffering.seconds" @change="applyBuffer" />
-        </label>
-        <p>适用于网页 HLS 播放。缓冲目标随倍速调整，实际长度受可用带宽和内存影响。</p>
-        <button class="primary" @click="options?.close()">完成</button>
-      </dialog>
+      <VodSettings
+        ref="options"
+        :video="video"
+        :series="series"
+        :skip="skip.settings.value"
+        :buffer="buffering"
+        @apply="applySettings"
+      />
       <section class="about panel">
         <h2>影片简介</h2>
         <p v-if="film.director">导演　{{ film.director }}</p>
@@ -805,33 +839,34 @@ onBeforeUnmount(() => {
     margin-top: 16px;
   }
 }
-.options {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 24px;
-  max-width: min(360px, 92%);
-}
-.options::backdrop {
-  background: #0009;
-}
-.options label {
+.skip-prompt {
+  position: absolute;
+  right: var(--gap);
+  bottom: calc(var(--edge) + var(--target) + 42px);
+  z-index: 21;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-top: 16px;
+  padding-left: 14px;
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
+  background: #070c14eb;
+  box-shadow: 0 2px 16px #0003;
 }
-.options p {
-  color: #acb4bf;
-  margin: 18px 0;
-  font-size: 13px;
+.skip-prompt button {
+  color: var(--accent);
+  font-weight: 600;
+  padding: 0 14px;
+  min-height: 44px;
 }
-.options button {
-  width: 100%;
-  padding: 10px;
-  background: var(--accent);
-  color: #10251f;
-  border-radius: 8px;
+@container (max-width:620px) {
+  .player:not(.expanded) .skip-prompt {
+    inset: 2px auto auto 6px;
+    font-size: 12px;
+    padding-left: 9px;
+  }
+  .skip-prompt button {
+    padding: 0 9px;
+  }
 }
 .cache-note,
 .under {
