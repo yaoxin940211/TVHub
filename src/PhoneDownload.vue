@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { Download, Smartphone, X, LoaderCircle, CheckCircle2 } from '@lucide/vue'
 import type { Detail, Part } from './shared/vod'
 import type { PhoneDownload } from './shared/phone'
+import { createPhoneClient, PhoneDownloadError } from './phone-client'
 import { size } from './transfer-client'
 
 const props = defineProps<{ film: Detail; part: Part; line: string }>()
@@ -12,7 +13,8 @@ const ticket = ref<PhoneDownload>()
 const problem = ref('')
 const saving = ref(false)
 const api = '/api/phone-downloads'
-let controller: AbortController | undefined
+const client = createPhoneClient(api)
+let generation = 0
 let timer = 0
 const description = computed(() => {
   const info = ticket.value
@@ -20,66 +22,40 @@ const description = computed(() => {
   if (info.state === 'merging') return '正在合并并校验 MP4'
   if (info.state === 'preparing')
     return info.total
-      ? '已下载 ' + info.done + ' / ' + info.total + ' 个分片 · ' + size(info.bytes)
+      ? '服务器已下载 ' + info.done + ' / ' + info.total + ' 个分片 · ' + size(info.bytes)
       : '正在读取视频清单'
   if (info.mode === 'saved') return '服务器已有此视频，可直接保存'
   if (info.mode === 'direct') return 'MP4 视频，可直接保存'
   return 'MP4 已准备好 · ' + size(info.bytes)
 })
-function cancel(token: string) {
-  void fetch(api + '/' + token + '/cancel', {
-    method: 'POST',
-    headers: { 'X-TVHub': '1' },
-    keepalive: true,
-  }).catch(() => {})
-}
-function close() {
+function hide() {
+  generation++
   clearTimeout(timer)
-  controller?.abort()
-  if (ticket.value && !saving.value) cancel(ticket.value.token)
   ticket.value = undefined
   saving.value = false
   problem.value = ''
 }
-async function prepare() {
-  close()
-  const { film, path } = request.value!
-  const signal = (controller = new AbortController()).signal
+function cancel() {
+  void client.cancel(request.value!)
+  dialog.value?.close()
+}
+function prepare() {
+  hide()
+  const selection = request.value!
+  const current = generation
   async function poll() {
-    const current = new AbortController()
-    const abort = () => current.abort()
-    const timeout = window.setTimeout(abort, 20000)
-    signal.addEventListener('abort', abort, { once: true })
     try {
-      const token = ticket.value?.token
-      const response = await fetch(token ? api + '/' + token : api, {
-        signal: current.signal,
-        ...(token
-          ? {}
-          : {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-TVHub': '1' },
-              body: JSON.stringify({ film, path }),
-            }),
-      })
-      const data = await response.json()
-      if (signal.aborted) return
-      if (!response.ok || data.state === 'failed') {
-        if (data.token) cancel(data.token)
-        ticket.value = undefined
-        problem.value = data.error || '准备失败，请更换线路'
-        return
-      }
+      const data = await client.read(selection)
+      if (current !== generation) return
       ticket.value = data
       if (data.state !== 'ready') timer = window.setTimeout(poll, 1100)
-    } catch {
-      if (!signal.aborted) problem.value = '暂时无法连接服务器，请检查家庭 Wi-Fi 后重试'
-    } finally {
-      clearTimeout(timeout)
-      signal.removeEventListener('abort', abort)
+    } catch (error) {
+      if (current !== generation) return
+      problem.value =
+        error instanceof PhoneDownloadError ? error.message : '暂时无法连接服务器，请检查家庭 Wi-Fi 后重试'
     }
   }
-  await poll()
+  void poll()
 }
 function open() {
   request.value = {
@@ -89,14 +65,14 @@ function open() {
     line: props.line,
   }
   dialog.value?.showModal()
-  void prepare()
+  prepare()
 }
-onBeforeUnmount(close)
+onBeforeUnmount(hide)
 </script>
 
 <template>
   <button class="phone-download" @click="open"><Smartphone :size="16" />下载到手机</button>
-  <dialog ref="dialog" aria-label="下载到手机" @close="close" @click.self="dialog?.close()">
+  <dialog ref="dialog" aria-label="下载到手机" @close="!dialog?.open && hide()" @click.self="dialog?.close()">
     <div class="sheet">
       <div class="row">
         <h2><Smartphone class="teal" :size="20" />下载到手机</h2>
@@ -127,9 +103,13 @@ onBeforeUnmount(close)
       >
         <Download :size="17" />{{ saving ? '再次保存 MP4' : '保存 MP4' }}
       </a>
-      <button v-else class="dismiss" @click="dialog?.close()">取消准备</button>
-      <p class="guide-text">
-        请保持连接，等浏览器下载完成后再离开家庭
+      <button v-else class="dismiss" @click="cancel">取消准备</button>
+      <p v-if="!problem && ticket?.state !== 'ready'" class="guide-text">
+        点“×”收起窗口，服务器会继续准备。请保留此页面，在 15
+        分钟内从同一线路、同一集再点“下载到手机”查看进度。准备好后点“保存 MP4”。
+      </p>
+      <p v-else-if="!problem" class="guide-text">
+        等浏览器下载完成后再离开家庭
         Wi-Fi。可在手机的“文件”或“下载”中离线观看。若浏览器打开播放器，请从分享菜单选择“存储到文件”。
       </p>
     </div>

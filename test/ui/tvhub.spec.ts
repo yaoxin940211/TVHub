@@ -136,6 +136,41 @@ test('局域网视图仅显示手机保存，直接访问管理页不请求队�
 
 test.describe('触屏下载', () => {
   test.use({ hasTouch: true, isMobile: true })
+  test('关闭手机下载后可继续查看原进度，取消准备才释放任务', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const requests: string[] = []
+    await page.route('**/api/phone-downloads**', (route) => {
+      const path = new URL(route.request().url()).pathname.split('/phone-downloads')[1]
+      requests.push(route.request().method() + path)
+      if (path.endsWith('/cancel')) return route.fulfill({ status: 204 })
+      return route.fulfill({
+        json: {
+          token: 'original',
+          mode: 'merge',
+          state: 'preparing',
+          done: path ? 300 : 263,
+          total: 1703,
+          bytes: 215600000,
+        },
+      })
+    })
+    await page.goto('/')
+    const href = await page.locator('.poster a[title="远山与河流"]').getAttribute('href')
+    await page.goto(href!)
+    const open = page.getByRole('button', { name: '下载到手机', exact: true })
+    const dialog = page.getByRole('dialog', { name: '下载到手机' })
+    await open.tap()
+    await expect(dialog.getByRole('status')).toContainText('263 / 1703')
+    await dialog.getByLabel('关闭手机下载').tap()
+    await expect(dialog).toBeHidden()
+    await open.tap()
+    await expect(dialog.getByRole('status')).toContainText('300 / 1703')
+    expect(requests.filter((r) => r.startsWith('POST'))).toEqual(['POST'])
+    await dialog.getByRole('button', { name: '取消准备' }).tap()
+    await expect.poll(() => requests.at(-1)).toBe('POST/original/cancel')
+    await expect(dialog).toBeHidden()
+  })
+
   for (const [title, mode] of [
     ['星海列车', 'direct'],
     ['远山与河流', 'merge'],
@@ -167,6 +202,11 @@ test.describe('触屏下载', () => {
       const dialog = page.getByRole('dialog', { name: '下载到手机' })
       const save = dialog.getByRole('link', { name: '保存 MP4' })
       await expect(save).toBeVisible({ timeout: 20000 })
+      if (mode === 'merge') {
+        await dialog.getByLabel('关闭手机下载').tap()
+        await button.tap()
+        await expect(save).toHaveAttribute('href', '/api/phone-downloads/' + ticket.token + '/file')
+      }
       expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
       const downloaded = page.waitForEvent('download')
       await save.tap()

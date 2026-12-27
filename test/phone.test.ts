@@ -8,6 +8,7 @@ import express from 'express'
 import { Response } from 'undici'
 import { installDownloads } from '../src/downloads.ts'
 import { installPhoneDownloads } from '../src/phone-downloads.ts'
+import { createPhoneClient } from '../src/phone-client.ts'
 import { openDatabase } from '../src/database.ts'
 import { downloadOptions } from '../src/download-catalog.ts'
 import { temporaryDirectory } from './helpers/workspace.ts'
@@ -166,6 +167,48 @@ test('加密或直播清单不可下载，失败后不会留下成片', async (t
   }
   for (let n = 0; n < 50 && readdirSync(directory).length; n++) await wait(10)
   assert.deepEqual(readdirSync(directory), [])
+})
+
+test('重开手机下载复用同一凭据和分片进度，只有明确取消才停止准备', async (t) => {
+  let starts = 0
+  let stopped = false
+  const { url, hls, mp4 } = await setup(t, {
+    prepare: async (_url, _work, _file, signal, report) => {
+      starts++
+      report({ done: 263, total: 1703, bytes: 215600000, merging: false }, 215600000)
+      try {
+        await wait(30000, null, { signal })
+      } finally {
+        stopped = signal.aborted
+      }
+      return 0
+    },
+  })
+  const client = createPhoneClient(url)
+  const [first, reopened] = await Promise.all([client.read(hls), client.read(hls)])
+  assert.equal(reopened.token, first.token)
+  assert.notEqual((await client.read(mp4)).token, first.token)
+  const progress = await client.read(hls)
+  assert.equal(progress.token, first.token)
+  assert.equal(progress.done, 263)
+  assert.equal(starts, 1)
+  assert(!stopped)
+  await client.cancel(hls)
+  assert(stopped)
+  assert.equal((await fetch(url + '/' + first.token)).status, 404)
+})
+
+test('首次请求返回前取消手机下载也能释放任务，过期后需明确重试', async (t) => {
+  let now = 1
+  const { url, mp4 } = await setup(t, { now: () => now })
+  const client = createPhoneClient(url)
+  const pending = client.read(mp4)
+  await client.cancel(mp4)
+  assert.equal((await fetch(url + '/' + (await pending).token)).status, 404)
+  const next = await client.read(mp4)
+  now += 16 * 60000
+  await assert.rejects(client.read(mp4), /已过期/)
+  assert.notEqual((await client.read(mp4)).token, next.token)
 })
 
 test('同一清单只合并一次，取消最后一台设备后才中断并清理临时文件', async (t) => {
